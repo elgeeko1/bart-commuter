@@ -677,6 +677,8 @@ const TRANSFER_SIZES = { small: 10, columns: 12, large: 14, list: 14 };
 const UPDATED_SIZE = 9;
 // widest age under an hour in points at the updated line's size
 const AGE_WIDTH = 55.4;
+// width in points of the word updated at the updated line's size
+const UPDATED_WIDTH = 36.4;
 // END TEXT WIDTHS
 
 const STATION_OF_PLATFORM = Object.fromEntries(
@@ -1601,7 +1603,6 @@ const TRANSFER_SYMBOL = "arrow.triangle.branch";
 const LAST_TRAIN_SYMBOL = "flag.checkered";
 const REFRESH_SYMBOL = "arrow.clockwise";
 const UPDATED_LABEL = "updated";
-const AGO_LABEL = "ago";
 const APP_TITLE = "BART Commuter";
 // gap after a symbol that labels the text following it
 const SYMBOL_GAP = 2;
@@ -1660,8 +1661,9 @@ function departureIndent(size) {
 // descent of SF Pro as a fraction of its size
 const FONT_DESCENT = 0.241;
 
-// a clock time with a smaller AM or PM on its baseline; stacks align by line box, so the period is raised
-function addClock(row, date, size, periodSize, color = FG) {
+// a clock time with a half-size AM or PM on its baseline; stacks align by line box, so the period is raised
+function addClock(row, date, size, color = FG) {
+  const periodSize = Math.round(size / 2);
   const [time, period] = clockFormat.string(date).split(" ");
   const box = row.addStack();
   box.bottomAlignContent();
@@ -1676,29 +1678,32 @@ function addClock(row, date, size, periodSize, color = FG) {
 function addDeparture(row, train, size) {
   addLineDot(row, train.line, departureDotSize(size));
   row.addSpacer(DEPARTURE_DOT_GAP);
-  addClock(row, train.departs, size, Math.round(size / 2));
+  addClock(row, train.departs, size);
 }
 
-// the refresh symbol and how long ago this data was loaded, with the word updated when labeled
+// the refresh symbol and the age of this data, with the word updated when labeled
 function addUpdated(stack, color, size, labeled = true) {
   const updated = addRow(stack);
   const font = Font.systemFont(size);
+  // SF tracks tighter as it grows, so a width scaled from a smaller size still holds the text
+  const scaled = (width) => (width * size) / UPDATED_SIZE;
+  const ageWidth = scaled(AGE_WIDTH);
+  const labelWidth = labeled ? scaled(UPDATED_WIDTH) + SYMBOL_GAP : 0;
+  // a fixed width keeps the enclosing row from shrinking the word updated below the size of the age
+  updated.size = new Size(size + SYMBOL_GAP + labelWidth + ageWidth, 0);
   addSymbol(updated, REFRESH_SYMBOL, size, size, color);
   updated.addSpacer(SYMBOL_GAP);
   if (labeled) {
     addLabel(updated, UPDATED_LABEL, font, color);
     updated.addSpacer(SYMBOL_GAP);
   }
-  // iOS keeps an offset date current between reloads, and without a box it fills the row, pushing away the word after it
+  // iOS keeps an offset date current between reloads, and without a box it fills the row
   const box = updated.addStack();
-  // SF tracks tighter as it grows, so a width scaled from a smaller size still holds the text
-  box.size = new Size((AGE_WIDTH * size) / UPDATED_SIZE, 0);
+  box.size = new Size(ageWidth, 0);
   const age = box.addDate(new Date());
   age.applyOffsetStyle();
-  age.rightAlignText();
+  age.leftAlignText();
   style(age, font, color);
-  updated.addSpacer(SYMBOL_GAP);
-  addLabel(updated, AGO_LABEL, font, color);
 }
 
 // a full-width rule; the flexible spacer stretches its zero-width stack across the widget
@@ -2072,7 +2077,7 @@ function buildRectangular(root, loadedBoards) {
       continue;
     }
     if (next.line) addLabel(row, lineLetter(next), Font.semiboldSystemFont(10), LOCK_FG);
-    addClock(row, next.departs, 13, 9, LOCK_FG);
+    addClock(row, next.departs, 13, LOCK_FG);
     const later = loaded.trips[1];
     if (later) {
       addLabel(
@@ -2110,7 +2115,7 @@ function buildCircular(widget, loadedBoards) {
   station.addSpacer();
   const time = widget.addStack();
   time.addSpacer();
-  addClock(time, trips[0].departs, 14, 9, LOCK_FG);
+  addClock(time, trips[0].departs, 14, LOCK_FG);
   time.addSpacer();
   if (board.to) addLabel(widget, `to ${board.to}`, Font.systemFont(9), LOCK_DIM).centerAlignText();
   if (last && trips.length === 1) {
@@ -2143,6 +2148,8 @@ function buildWidget(family, loadedBoards) {
     buildInline(widget, loadedBoards);
     return widget;
   }
+  // the default padding is undocumented and shrinks the text, and the Lock Screen insets the widget itself
+  widget.setPadding(0, 0, 0, 0);
   if (family === "accessoryCircular") {
     buildCircular(widget, loadedBoards);
     return widget;
@@ -2150,8 +2157,6 @@ function buildWidget(family, loadedBoards) {
   const root = widget.addStack();
   root.layoutVertically();
   if (family === "accessoryRectangular") {
-    // the default padding is undocumented and shrinks the text, and the Lock Screen insets the widget itself
-    widget.setPadding(0, 0, 0, 0);
     buildRectangular(root, loadedBoards);
     return widget;
   }

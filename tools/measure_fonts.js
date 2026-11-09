@@ -28,7 +28,7 @@ const FONTS = {
   mediumSystemFont: [12, 14],
   semiboldSystemFont: [10, 11, 14, 17],
   boldSystemFont: [11, 12, 13, 16, 18, 22],
-  boldRoundedSystemFont: [9, 11, 12, 13, 14, 15, 16, 17, 21, 24, 26, 30, 33],
+  boldRoundedSystemFont: [7, 11, 12, 13, 14, 15, 16, 17, 21, 24, 26, 30, 33],
   italicSystemFont: [10, 11, 12, 14],
 };
 
@@ -102,7 +102,7 @@ function width(advances, text) {
   return Math.ceil(sum * 10) / 10;
 }
 
-// size of the line saying how long ago the data was loaded
+// size of the updated line
 const UPDATED_SIZE = 9;
 
 function widthsBlock(source, metrics) {
@@ -116,7 +116,9 @@ function widthsBlock(source, metrics) {
       `${key}: { origin: ${origin}, destination: ${destination}, arrow: ${width(fonts[i].destination, HEADING_ARROW)}, column: ${i * 2} }`,
   );
   const ages = Array.from({ length: 59 }, (_, i) => `+${i + 1} minutes`);
-  const ageWidth = Math.max(...ages.map((t) => width(metrics[`systemFont(${UPDATED_SIZE})`].advances, t)));
+  const updatedAdvances = metrics[`systemFont(${UPDATED_SIZE})`].advances;
+  const ageWidth = Math.max(...ages.map((t) => width(updatedAdvances, t)));
+  const updatedWidth = width(updatedAdvances, /^const UPDATED_LABEL = "(.+)";$/m.exec(source)[1]);
   const stations = [...source.matchAll(/^ {2}"?(\w+)"?: \{ name: "([^"]+)"/gm)].map((m) => ({
     code: m[1],
     name: m[2],
@@ -135,6 +137,8 @@ function widthsBlock(source, metrics) {
     `const UPDATED_SIZE = ${UPDATED_SIZE};`,
     "// widest age under an hour in points at the updated line's size",
     `const AGE_WIDTH = ${ageWidth};`,
+    "// width in points of the word updated at the updated line's size",
+    `const UPDATED_WIDTH = ${updatedWidth};`,
     BLOCK_END,
   ].join("\n");
 }

@@ -45,7 +45,7 @@ test("a tram leads the rectangular Lock Screen title and the inline line", async
     small: [],
     medium: ["tram.fill BART Commuter", updated],
     large: ["tram.fill BART Commuter", updated],
-    accessoryRectangular: ["tram.fill BART", "arrow.clockwise ago"],
+    accessoryRectangular: ["tram.fill BART", "arrow.clockwise"],
     accessoryCircular: ["tram.fill EMBR"],
   };
   for (const [family, symbolsShown] of Object.entries(expected)) {
@@ -237,7 +237,8 @@ test("AM and PM are smaller than the time of the next departure", async () => {
   const expected = {
     small: ["boldRoundedSystemFont(26)", "boldRoundedSystemFont(13)"],
     medium: ["boldRoundedSystemFont(26)", "boldRoundedSystemFont(13)"],
-    accessoryRectangular: ["boldRoundedSystemFont(13)", "boldRoundedSystemFont(9)"],
+    accessoryRectangular: ["boldRoundedSystemFont(13)", "boldRoundedSystemFont(7)"],
+    accessoryCircular: ["boldRoundedSystemFont(14)", "boldRoundedSystemFont(7)"],
   };
   for (const [family, fonts] of Object.entries(expected)) {
     const r = await run({ family });
@@ -258,7 +259,8 @@ test("widgets show the live age of their data, with no tap target of their own",
     expect(
       updated.children.filter((c) => c.kind === "text").map((c) => c.value),
       `${family} label`,
-    ).toEqual(family === "accessoryRectangular" ? ["ago"] : ["updated", "ago"]);
+    ).toEqual(family === "accessoryRectangular" ? [] : ["updated"]);
+    expect(updated.size.width > 0, `${family} fixed width`).toEqual(true);
     expect(nodes(updated).filter((c) => c.kind === "date" && c.offset).length, `${family} age`).toEqual(1);
     expect(nodes(r.widget).filter((c) => c.kind === "stack" && c.url).length, `${family} buttons`).toEqual(0);
   }
