@@ -32,7 +32,7 @@ repos:
 
   # the ruff and mypy revisions equal the dev dependency group, which the editor runs
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.3
+    rev: v0.17.6
     hooks:
       - id: ruff-format
       - id: ruff-check
