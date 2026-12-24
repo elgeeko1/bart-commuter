@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Jeff C. Jensen
 // SPDX-License-Identifier: BSD-3-Clause
-// Version: 0.0.1
+// Version: 0.1.0
 
 /*
  * BART departure boards for Scriptable widgets, Siri, and Shortcuts.
