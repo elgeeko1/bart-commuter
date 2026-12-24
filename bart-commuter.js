@@ -96,7 +96,11 @@ const LEG_MATCH_MIN = { early: 1, late: 10 };
 const TRANSFER_SLACK_MIN = 0;
 // the nightly meet of the last trains at MacArthur, whose connections always hold, by the connecting
 // trains' timetable departures
-const GRAND_MEET = { station: "MCAR", first: "12:51 AM", last: "12:52 AM" };
+const GRAND_MEET = [
+  { station: "MCAR", first: "12:51 AM", last: "12:52 AM" },
+  // the northbound trains of the meet leave 19th St for MacArthur together
+  { station: "19TH", first: "12:45 AM", last: "12:45 AM" },
+];
 // stations where BART times connections between trains running in the given direction
 const TIMED_TRANSFERS = [
   { station: "19TH", dir: "n" },
@@ -104,6 +108,18 @@ const TIMED_TRANSFERS = [
   { station: "BAYF", dir: "n" },
   { station: "BAYF", dir: "s" },
 ];
+// how far past the predicted departure of its connection a first train may arrive where trains running in the
+// same direction wait for each other
+const HOLD_S = 60;
+const HOLDING_TRANSFERS = [
+  { station: "MCAR", dir: "n" },
+  { station: "MCAR", dir: "s" },
+  { station: "19TH", dir: "n" },
+];
+// stations where trips built from the feed may change trains
+const TRANSFER_STATIONS = ["MCAR", "19TH", "12TH", "LAKE", "WOAK", "BAYF", "COLS", "BALB", "SBRN"];
+// these two lines share track over several stations, and changing at this one makes the most connections
+const SHARED_TRACK_TRANSFER = { station: "MCAR", lines: ["ORANGE", "YELLOW"] };
 // times before this many minutes past midnight belong to the end of the previous service day
 const SERVICE_DAY_START_MIN = 3 * 60;
 // Pacific standard and daylight time, in hours behind UTC
@@ -1179,7 +1195,7 @@ function lastIndexAlong(route, stations) {
  * Infers what the BART GTFS-RT feed leaves out of a feed trip from the routes its stops fit.
  * The feed lists the remaining departures of a run without its final stop, route, or direction, so
  * candidate routes contain the stops in order and continue past the last one. finals lists every
- * station that may be the omitted final stop.
+ * station that may be the omitted final stop. line and dir are null when the candidates differ.
  * @param {string[]} stations  the remaining stations of the run in order
  */
 function describeFeedTrip(stations) {
@@ -1193,13 +1209,18 @@ function describeFeedTrip(stations) {
     if (r.skips.includes(r.stations[i + 1]) && i + 2 < r.stations.length) finals.add(r.stations[i + 2]);
   }
   const lines = new Set(candidates.map(({ r }) => r.line));
-  return { line: lines.size === 1 ? [...lines][0] : null, finals: [...finals] };
+  const dirs = new Set(candidates.map(({ r }) => r.dir));
+  return {
+    line: lines.size === 1 ? [...lines][0] : null,
+    dir: dirs.size === 1 ? [...dirs][0] : null,
+    finals: [...finals],
+  };
 }
 
 /**
  * One train run as the GTFS-RT feed lists it.
- * @typedef {{ stops: { station: string, departs: Date | null }[], line: string | null,
- *   finals: string[] }} FeedTrip
+ * @typedef {{ station: string, arrives: Date | null, departs: Date | null }} FeedStop
+ * @typedef {{ stops: FeedStop[], line: string | null, dir: string | null, finals: string[] }} FeedTrip
  */
 
 /**
@@ -1243,7 +1264,8 @@ async function loadGtfsRt() {
       let departs = time(STOP_TIME_UPDATE.departure) ?? arrives;
       // BART dates a departure just after midnight on the previous day when its arrival is before midnight
       if (arrives && departs < arrives - DAY_S / 2) departs += DAY_S;
-      const stop = { station, departs: departs ? new Date(departs * 1000) : null };
+      const instant = (seconds) => (seconds ? new Date(seconds * 1000) : null);
+      const stop = { station, arrives: instant(arrives ?? departs), departs: instant(departs) };
       // consecutive platforms of one station, as at SFO, are one stop that departs from the last
       if (stops.length > 0 && stops[stops.length - 1].station === station) stops[stops.length - 1] = stop;
       else stops.push(stop);
@@ -1379,16 +1401,27 @@ async function runningLeg(leg, src) {
 
 function isGrandMeet(second) {
   const { minutes } = bartClock(second.departs);
-  return (
-    second.from === GRAND_MEET.station &&
-    minutes >= clockMinutes(GRAND_MEET.first) &&
-    minutes <= clockMinutes(GRAND_MEET.last)
+  return GRAND_MEET.some(
+    (m) => second.from === m.station && minutes >= clockMinutes(m.first) && minutes <= clockMinutes(m.last),
   );
 }
 
 // whether BART times the connection between two legs, holding the connecting train for the first
 function isTimed(first, second) {
   return first.dir === second.dir && TIMED_TRANSFERS.some((t) => t.station === second.from && t.dir === first.dir);
+}
+
+function usesSharedTrack(lineA, lineB) {
+  return lineA !== lineB && [lineA, lineB].every((line) => SHARED_TRACK_TRANSFER.lines.includes(line));
+}
+
+// the station where a rider changes between two planned legs whose trains may meet again further on
+function changeStation(first, second) {
+  const { station } = SHARED_TRACK_TRANSFER;
+  const meetsThere = [first, second].every((leg) =>
+    ROUTES.some((r) => r.line === leg.line && r.dir === leg.dir && stopsInOrder(r, second.from, station)),
+  );
+  return meetsThere && usesSharedTrack(first.line, second.line) ? station : second.from;
 }
 
 /**
@@ -1400,7 +1433,9 @@ function isTimed(first, second) {
  * @returns {Trip | null}
  */
 function transferTrip([first, second], firstRun, connectingRun) {
-  if (firstRun.status === NOT_RUNNING || connectingRun.status === NOT_RUNNING) return null;
+  // the last trains of the night wait past the leg matching window
+  const meet = isGrandMeet(second);
+  if (firstRun.status === NOT_RUNNING || (connectingRun.status === NOT_RUNNING && !meet)) return null;
   const firstTrain = firstRun.train;
   const connectingTrain = connectingRun.train;
   // a trip timetabled to leave before now leaves only on a live first train yet to depart
@@ -1410,7 +1445,7 @@ function transferTrip([first, second], firstRun, connectingRun) {
   const reaches = first.arrives.getTime() + lateness(firstTrain, first);
   const leaves = second.departs.getTime() + lateness(connectingTrain, second);
   // a timed connection waits for the first train unless live times show it leaving first
-  const held = isGrandMeet(second) || (!connectingTrain && isTimed(first, second));
+  const held = meet || (!connectingTrain && isTimed(first, second));
   const holds = (!firstTrain && !connectingTrain) || held || leaves - reaches >= TRANSFER_SLACK_MIN * MINUTE_MS;
   if (!holds) return null;
   const train = firstTrain ?? scheduledTrain(first.departs, first.line);
@@ -1420,8 +1455,127 @@ function transferTrip([first, second], firstRun, connectingRun) {
     ...train,
     arrives,
     scheduled: !firstTrain || !connectingTrain,
-    transfer: { station: second.from, line: second.line },
+    transfer: { station: changeStation(first, second), line: second.line },
   };
+}
+
+// the only line that runs from one station to another, or null when several do
+function soleLine(from, to) {
+  const lines = new Set(ROUTES.filter((r) => stopsInOrder(r, from, to)).map((r) => r.line));
+  return lines.size === 1 ? [...lines][0] : null;
+}
+
+// whether the ETD estimate nearest a feed train of its line is cancelled
+function isCancelled({ line, departs }, estimates) {
+  const apart = (e) => Math.abs(e.departs - departs);
+  const nearest = estimates
+    .filter((e) => (line === null || e.line === line) && apart(e) <= SAME_TRAIN_MIN * MINUTE_MS)
+    .reduce((a, b) => (a && apart(a) <= apart(b) ? a : b), null);
+  return nearest?.cancelled ?? false;
+}
+
+/**
+ * Finds the change of trains that brings a feed trip soonest to a station it does not serve.
+ * @param {number} boards  stop index where the rider boards the first train
+ * @returns {{ station: string, line: string | null, leaves: Date, arrives: Date } | null}
+ */
+function soonestConnection(feedTrips, first, boards, to) {
+  let best = null;
+  for (const at of first.stops.slice(boards + 1)) {
+    if (!TRANSFER_STATIONS.includes(at.station) || !at.arrives) continue;
+    for (const second of feedTrips) {
+      const i = second.stops.findIndex((s) => s.station === at.station);
+      const leaves = second.stops[i]?.departs;
+      const arrives = second.stops.slice(i + 1).find((s) => s.station === to)?.arrives;
+      if (second === first || !leaves || !arrives) continue;
+      const waits =
+        first.dir === second.dir && HOLDING_TRANSFERS.some((t) => t.station === at.station && t.dir === first.dir);
+      const margin = leaves - at.arrives;
+      if (margin < (waits ? -HOLD_S * 1000 : 0)) continue;
+      // among stations where the same train connects, the longest wait is the surest
+      const preferred = at.station === SHARED_TRACK_TRANSFER.station && usesSharedTrack(first.line, second.line);
+      const rank = preferred ? Infinity : margin;
+      if (!best || arrives < best.arrives || (arrives.getTime() === best.arrives.getTime() && rank > best.rank)) {
+        best = { station: at.station, line: second.line ?? soleLine(at.station, to), leaves, arrives, rank };
+      }
+    }
+  }
+  return best;
+}
+
+/**
+ * Builds the trips of a board with one transfer from the trains in the feed, the soonest for each first
+ * train. The feed omits final stops, so it makes no trip to the end of a line.
+ * @param {Awaited<ReturnType<typeof loadEtd>>} estimates  ETD estimates at the board origin
+ * @param {number} shortestRun  ms of the shortest planned trip of the board
+ * @returns {{ trip: Trip, certain: boolean }[]} certain is false when a train the feed does not list yet may
+ *   connect sooner
+ */
+function feedTransfers(feedTrips, estimates, board, shortestRun) {
+  const now = Date.now();
+  const horizon = now + GTFS_RT_HORIZON_MIN * MINUTE_MS;
+  const trips = [];
+  for (const first of feedTrips) {
+    const i = first.stops.findIndex((s) => s.station === board.from);
+    const departs = first.stops[i]?.departs;
+    if (!departs || departs.getTime() < now || departs.getTime() > horizon) continue;
+    if (feedTripServes(first, i, board) !== NO || isCancelled({ line: first.line, departs }, estimates)) continue;
+    const connection = soonestConnection(feedTrips, first, i, board.to);
+    // a train leaving after the horizon could arrive sooner than this
+    if (!connection || connection.arrives.getTime() > horizon + shortestRun) continue;
+    const { station, line, leaves, arrives } = connection;
+    const train = liveTrain(
+      Math.round((departs - now) / MINUTE_MS),
+      departs,
+      first.line ?? soleLine(board.from, station),
+    );
+    trips.push({
+      trip: { ...train, arrives, transfer: { station, line } },
+      certain: leaves.getTime() <= horizon,
+    });
+  }
+  return trips;
+}
+
+/**
+ * Merges planned trips with those built from the feed. Where both leave on one train the feed trip stands,
+ * unless a train the feed does not list yet may connect sooner and the plan arrives earlier.
+ * @param {Trip[]} planned
+ * @param {ReturnType<typeof feedTransfers>} built
+ * @returns {Trip[]}
+ */
+function mergeTransfers(planned, built) {
+  const kept = new Set(built);
+  const trips = planned.filter((p) => {
+    const apart = (b) => Math.abs(b.trip.departs - p.departs);
+    const same = built
+      .filter((b) => (b.trip.line === null || b.trip.line === p.line) && apart(b) <= SAME_TRAIN_MIN * MINUTE_MS)
+      .reduce((x, y) => (x && apart(x) <= apart(y) ? x : y), null);
+    if (!same) return true;
+    if (same.certain || same.trip.arrives <= p.arrives) {
+      // the plan names the line of a connecting train the feed cannot tell
+      const sameConnection = Math.abs(same.trip.arrives - p.arrives) <= SAME_TRAIN_MIN * MINUTE_MS;
+      if (same.trip.transfer.line === null && sameConnection) same.trip = { ...same.trip, transfer: p.transfer };
+      return false;
+    }
+    kept.delete(same);
+    return true;
+  });
+  return [...trips, ...[...kept].map((b) => b.trip)];
+}
+
+// when the feed has a direct train of the board arrive, or null when it does not list the train or its arrival
+function feedArrival(feedTrips, board, train) {
+  let best = null;
+  for (const { stops, line } of feedTrips) {
+    const i = stops.findIndex((s) => s.station === board.from);
+    const departs = stops[i]?.departs;
+    const arrives = stops.slice(i + 1).find((s) => s.station === board.to)?.arrives;
+    if (!departs || !arrives || (train.line !== null && line !== null && line !== train.line)) continue;
+    const apart = Math.abs(departs - train.departs);
+    if (apart <= SAME_TRAIN_MIN * MINUTE_MS && (!best || apart < best.apart)) best = { apart, arrives };
+  }
+  return best?.arrives ?? null;
 }
 
 /**
@@ -1488,8 +1642,8 @@ async function loadDirect(board, src, timetable) {
 }
 
 /**
- * Loads the direct trains of a board, then for a commute merges in the timetable trips with a transfer
- * that the live trains still make, keeping only the fastest trips up to where any list may miss one.
+ * Loads the direct trains of a board, then for a commute merges in the trips with a transfer that the feed
+ * makes and the timetable ones that the live trains still make, keeping only the fastest trips up to where any list may miss one.
  * Without the timetable a commute shows direct trains alone, and has no data when no line is direct.
  * @param {() => Promise<Timetable | null>} timetable
  * @returns {Promise<DepartureList<Trip> | null>} null when no source has data
@@ -1501,7 +1655,7 @@ async function loadBoard(board, src, timetable) {
   if (!table) return hasDirectLine(board) ? direct : null;
   const starts = [...table.direct, ...table.transfers.map(([leg]) => leg)];
   const displayed = (t) => (t.scheduled ? t : startDeparture(t, starts));
-  if (table.transfers.length === 0 && hasDirectLine(board)) {
+  if (table.transfers.length === 0) {
     return { ...direct, departures: direct.departures.map(displayed) };
   }
   // trains between two stations share track, so the shortest direct trip times every line
@@ -1513,16 +1667,30 @@ async function loadBoard(board, src, timetable) {
   // a direct train after the trip plan ends could be beaten by a trip it omits, while a trip from the plan
   // stays when its first train runs late past the last departure of the plan
   const until = Math.min(direct.until, table.until);
-  // arrivals are estimated from live departures before any is shown at its timetable time
-  const trips = direct.departures
-    .filter((t) => t.departs <= until)
-    .map((t) => ({ ...t, arrives: new Date(t.departs.getTime() + Math.min(...runs)) }))
-    .map(displayed);
+  const planned = [];
   for (const legs of table.transfers) {
     const [firstRun, connectingRun] = await Promise.all(legs.map((leg) => runningLeg(leg, src)));
     const trip = transferTrip(legs, firstRun, connectingRun);
-    if (trip && trip.departs <= direct.until) trips.push(firstRun.train ? startDeparture(trip, starts) : trip);
+    if (trip && trip.departs <= direct.until) planned.push(firstRun.train ? startDeparture(trip, starts) : trip);
   }
+  // the loads of the live trains log the failures of these sources
+  const [feedTrips, estimates] = await Promise.all(
+    isUntracked(board) ? [[], []] : [src.gtfsRt().catch(() => []), src.etd(board.from).catch(() => [])],
+  );
+  // arrivals are estimated from live departures before any is shown at its timetable time
+  const trips = direct.departures
+    .filter((t) => t.departs <= until)
+    .map((t) => ({
+      ...t,
+      arrives: feedArrival(feedTrips, board, t) ?? new Date(t.departs.getTime() + Math.min(...runs)),
+    }))
+    .map(displayed);
+  const plannedRuns = table.transfers.map(([first, second]) => second.arrives - first.departs);
+  const built = feedTransfers(feedTrips, estimates, board, Math.min(...runs, ...plannedRuns)).map((b) => ({
+    ...b,
+    trip: startDeparture(b.trip, starts),
+  }));
+  trips.push(...mergeTransfers(planned, built));
   return { ...direct, departures: fastest(trips), until, complete: direct.complete && table.complete };
 }
 

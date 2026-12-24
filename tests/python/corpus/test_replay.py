@@ -130,12 +130,13 @@ def test_planned_status_names_the_rule_that_dropped_a_trip() -> None:
     board = transfer_board(2, 8, False, "not running")
     trip = train_runs.Journey(T0 + 2 * MIN, T0 + 35 * MIN, "F1", "XFER", "C1")
     assert (
-        rp.planned_status(board, trip, T0 * 1000) == "hidden: first train not running"
+        rp.planned_status(board, trip, RUNS, T0 * 1000)
+        == "hidden: first train not running"
     )
     # a trip timetabled to leave before now needs a live first train
     late = transfer_board(2, 8, False, None)
     assert (
-        rp.planned_status(late, trip, (T0 + 3 * MIN) * 1000)
+        rp.planned_status(late, trip, RUNS, (T0 + 3 * MIN) * 1000)
         == "hidden: timetabled to leave before now, with no live first train"
     )
 
@@ -177,8 +178,6 @@ def connection(**changes: Any) -> rp.Connection:
         "station": "XFER",
         "origin": "ORIG",
         "now": T0 - MIN,
-        "first_live": True,
-        "connecting_live": True,
         "drop_reason": "connecting train projected to leave before the first train arrives",
     } | changes
     return cast(rp.Connection, fields)
@@ -192,31 +191,85 @@ def test_refresh_data_prefers_the_feed_and_falls_back_to_the_timetable() -> None
     assert d.stop("T9", "XFER") is None
 
 
+def listed_connection(**changes: Any) -> rp.ListedConnection:
+    fields: dict[str, Any] = {
+        "tick": 0,
+        "board": "ORIG-DEST",
+        "first_trip": "T1",
+        "connecting_trip": "T2",
+        "station": "XFER",
+        "line": "ORANGE",
+        "told_arrival": T0 + 30 * MIN,
+    } | changes
+    return cast(rp.ListedConnection, fields)
+
+
 @pytest.mark.parametrize(
-    ("first_live", "connecting_live", "why"),
+    ("feed_stops", "why"),
     [
-        (True, True, "listed: looked possible after rounding to whole minutes"),
-        (True, False, "listed with no live time for the connecting train"),
-        (False, True, "listed with no live time for the first train"),
-        (False, False, "listed with no live time for either train"),
+        ({"T1": 9, "T2": 7}, "listed although BART's live feed showed the miss"),
+        ({"T1": 9}, "listed with no live time for the connecting train"),
+        ({"T2": 3}, "listed with no live time for the first train"),
     ],
+    ids=["both-live", "first-live", "connecting-live"],
 )
 def test_a_missed_connection_is_our_fault_when_the_data_showed_the_miss(
-    first_live: bool, connecting_live: bool, why: str
+    feed_stops: dict[str, int], why: str
 ) -> None:
-    feed_stops = {"T1": {"XFER": stop_at(T0 + 9 * MIN)}}
-    c = connection(first_live=first_live, connecting_live=connecting_live)
-    assert rp.attribute_missed_connection(refresh_data(feed_stops), c) == (
+    data = refresh_data(
+        {t: {"XFER": stop_at(T0 + n * MIN)} for t, n in feed_stops.items()}
+    )
+    assert rp.attribute_missed_connection(data, listed_connection()) == (
         rp.OUR_FAULT,
         why,
     )
 
 
 def test_a_missed_connection_is_an_exception_when_the_data_showed_it_holding() -> None:
-    assert rp.attribute_missed_connection(refresh_data(), connection()) == (
+    assert rp.attribute_missed_connection(refresh_data(), listed_connection()) == (
         rp.SCHEDULE_EXCEPTION,
         rp.CHANGED_LATER,
     )
+
+
+TOLD_RUNS = {
+    "T1": train_run("T1", "YELLOW", {"ORIG": T0, "XFER": T0 + 8 * MIN}),
+    "T2": train_run("T2", "ORANGE", {"XFER": T0 + 7 * MIN, "DEST": T0 + 30 * MIN}),
+    "T3": train_run("T3", "ORANGE", {"XFER": T0 + 12 * MIN, "DEST": T0 + 35 * MIN}),
+    "T4": train_run("T4", "RED", {"XFER": T0 + 7 * MIN, "DEST": T0 + 30 * MIN}),
+}
+TOLD_FEED = {
+    "T3": {"DEST": stop_at(T0 + 35 * MIN)},
+    "T4": {"DEST": stop_at(T0 + 30 * MIN)},
+}
+
+
+@pytest.mark.parametrize(
+    ("told_min", "line", "trip"),
+    [
+        (31, "ORANGE", "T2"),
+        (34, "ORANGE", "T3"),
+        (30, "RED", "T4"),
+        (34, None, "T3"),
+        (50, "ORANGE", None),
+    ],
+    ids=["nearest", "next-train", "its-line", "unknown-line", "none-near"],
+)
+def test_a_listed_trip_told_of_the_train_arriving_nearest_the_time_told(
+    told_min: int, line: str | None, trip: str | None
+) -> None:
+    c = listed_connection(told_arrival=T0 + told_min * MIN, line=line)
+    told = rp.told_connection(refresh_data(TOLD_FEED), c, TOLD_RUNS)
+    assert (told.trip_id if told else None) == trip
+
+
+def test_a_listed_connection_is_missed_when_the_train_told_of_left_too_soon() -> None:
+    missed, made = listed_connection(), listed_connection(told_arrival=T0 + 35 * MIN)
+    for c in (missed, made):
+        rp.match_told_connection(refresh_data(TOLD_FEED), c, TOLD_RUNS)
+    assert (missed.get("connecting_trip"), missed.get("margin_s")) == ("T2", -MIN)
+    assert (made.get("connecting_trip"), made.get("margin_s")) == ("T3", 4 * MIN)
+    assert (rp.connection_missed(missed), rp.connection_missed(made)) == (True, False)
 
 
 def test_a_hidden_connection_is_our_fault_when_the_data_showed_it_holding() -> None:
@@ -349,35 +402,32 @@ def test_attribute_judges_each_failure_by_its_refresh(tmp_path: Path) -> None:
         ],
     )
     out = rp.Findings()
-    out.connections["ORIG-DEST", 0] = connection(
-        shown=True, kept=True, made=False, tick=T0 * 1000
+    # the first trip told of T2, and no train arrives near the time the second told of
+    out.listed_connections["ORIG-DEST", "T1", "XFER"] = listed_connection(
+        tick=T0 * 1000
     )
-    out.connections["ORIG-DEST", 1] = connection(
-        shown=False, kept=True, made=True, tick=T0 * 1000
+    out.listed_connections["ORIG-DEST", "T1", "OTHER"] = listed_connection(
+        tick=T0 * 1000, told_arrival=T0 + 90 * MIN
     )
     with closing(sqlite3.connect(path)) as db:
-        rp.attribute(db, TIMED, out, T0)
-    first, second = out.connections.values()
+        rp.attribute(db, TIMED, TOLD_RUNS, out, T0)
+    first, second = out.listed_connections.values()
     assert (first.get("fault"), first.get("why")) == (
         rp.OUR_FAULT,
-        "listed: looked possible after rounding to whole minutes",
+        "listed although BART's live feed showed the miss",
     )
     assert "fault" not in second
 
 
 def test_rider_view_groups_each_experience_by_fault_and_why() -> None:
     out = rp.Findings()
-    out.connections["ORIG-DEST", 0] = connection(
-        shown=True, kept=True, made=False, fault=rp.OUR_FAULT, why="w1"
+    out.listed_connections["ORIG-DEST", "A", "XFER"] = listed_connection(
+        margin_s=-MIN, fault=rp.OUR_FAULT, why="w1"
     )
-    out.connections["ORIG-DEST", 1] = connection(
-        shown=True,
-        kept=True,
-        made=False,
-        fault=rp.SCHEDULE_EXCEPTION,
-        why=rp.CHANGED_LATER,
+    out.listed_connections["ORIG-DEST", "B", "XFER"] = listed_connection(
+        margin_s=-MIN, fault=rp.SCHEDULE_EXCEPTION, why=rp.CHANGED_LATER
     )
-    out.connections["ORIG-DEST", 2] = connection(shown=True, kept=True, made=True)
+    out.listed_connections["ORIG-DEST", "C", "XFER"] = listed_connection(margin_s=0)
     item = rp.rider_view(out)["connection_missed"]
     assert (item["total"], item["failed"]) == (3, 2)
     assert item["faults"] == {

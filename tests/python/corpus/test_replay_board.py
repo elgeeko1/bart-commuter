@@ -64,7 +64,7 @@ def listed(
         "departs": at_ms(departs),
         "arrives": None if arrives is None else at_ms(arrives),
         "line": line,
-        "transfer": {"station": station} if station else None,
+        "transfer": {"station": station, "line": "ORANGE"} if station else None,
         "scheduled": scheduled,
     }
 
@@ -657,13 +657,16 @@ def test_drop_reason_names_the_widget_rule(
 
 
 def test_planned_status_of_a_direct_trip_needs_no_plan() -> None:
-    assert rp.planned_status(board([]), SLOW_TRIP, at_ms(0)) == "direct"
+    assert rp.planned_status(board([]), SLOW_TRIP, NETWORK, at_ms(0)) == "direct"
 
 
 def test_planned_status_finds_a_trip_absent_from_the_plan() -> None:
     # nothing planned within LEG_LATE_S of the departure
     far = board([], [planned(first_min=30, second_min=40, arrives_min=60)])
-    assert rp.planned_status(far, TRANSFER_TRIP, at_ms(0)) == "not in the trip plan"
+    assert (
+        rp.planned_status(far, TRANSFER_TRIP, NETWORK, at_ms(0))
+        == "not in the trip plan"
+    )
 
 
 def test_planned_status_uses_the_planned_transfer_nearest_the_trip() -> None:
@@ -675,12 +678,21 @@ def test_planned_status_uses_the_planned_transfer_nearest_the_trip() -> None:
         ],
     )
     assert (
-        rp.planned_status(plans, TRANSFER_TRIP, at_ms(0))
+        rp.planned_status(plans, TRANSFER_TRIP, NETWORK, at_ms(0))
         == "kept, then beaten by an estimate"
     )
     later = Journey(minute(11), minute(36), "FIRST", "XFER", "LINK")
     assert (
-        rp.planned_status(plans, later, at_ms(0)) == "hidden: first train not running"
+        rp.planned_status(plans, later, NETWORK, at_ms(0))
+        == "hidden: first train not running"
+    )
+
+
+def test_planned_status_ignores_a_planned_transfer_on_other_lines() -> None:
+    other = board([], [planned(first_line="GREEN", first_train="not running")])
+    assert (
+        rp.planned_status(other, TRANSFER_TRIP, NETWORK, at_ms(0))
+        == "not in the trip plan"
     )
 
 
@@ -785,27 +797,38 @@ def test_a_false_drop_or_keep_counts_every_refresh_it_persisted() -> None:
     assert [d.get("refreshes") for d in kept.false_keeps.values()] == [2]
 
 
-@pytest.mark.parametrize(
-    ("shown_at", "kept_at", "shown"),
-    [(5, 5, True), (5, 6, True), (6, 6, True), (7, 6, False), (None, 6, False)],
-    ids=[
-        "at-the-kept-time",
-        "at-the-timetable-time",
-        "at-the-live-time",
-        "at-another-time",
-        "not-listed",
-    ],
-)
-def test_a_kept_connection_is_listed_only_when_the_board_shows_it(
-    shown_at: float | None, kept_at: float, shown: bool
-) -> None:
-    trains = (
-        [] if shown_at is None else [listed(shown_at, line="YELLOW", station="XFER")]
-    )
-    out = check(board(trains, [planned(kept_at=kept_at)]))
+def test_a_dropped_connection_is_not_hidden_when_its_first_train_is_listed() -> None:
+    # the board offers another change of trains from the same first train
+    realized: rp.Realized = [
+        (listed(5, 30, "YELLOW", station="19TH"), FIRST, minute(30))
+    ]
+    out = check(board([], [planned()]), realized=realized)
     (connection,) = out.connections.values()
-    assert connection["shown"] is shown
-    assert connection["kept"] is True
+    assert (connection["shown"], rp.connection_hidden(connection)) == (True, False)
+    out = check(board([], [planned()]), realized=[(listed(10), SLOW, minute(40))])
+    (connection,) = out.connections.values()
+    assert (connection["shown"], rp.connection_hidden(connection)) == (False, True)
+
+
+def test_each_listed_transfer_is_a_listed_connection_until_its_first_train_leaves() -> (
+    None
+):
+    trains = [listed(5, 30, "YELLOW", station="XFER"), listed(10, 40)]
+    out = score(board(trains), NETWORK)
+    assert out.listed_connections == {
+        (BOARD, "FIRST", "XFER"): {
+            "at": LABEL,
+            "board": BOARD,
+            "tick": at_ms(0),
+            "now": minute(0),
+            "described": "transfer 17:05:00 YELLOW via XFER",
+            "first_trip": "FIRST",
+            "station": "XFER",
+            "line": "ORANGE",
+            "told_arrival": minute(30),
+        }
+    }
+    assert not score(board(trains), NETWORK, now=6).listed_connections
 
 
 def test_a_connection_records_what_the_widget_knew_before_it_left() -> None:
@@ -825,8 +848,6 @@ def test_a_connection_records_what_the_widget_knew_before_it_left() -> None:
             "first_trip": "FIRST",
             "connecting_trip": "LINK",
             "station": "XFER",
-            "first_live": True,
-            "connecting_live": False,
             "drop_reason": None,
             "margin_s": 2 * MIN,
         }

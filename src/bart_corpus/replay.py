@@ -178,7 +178,25 @@ class ShownTrip(Entry):
     status: NotRequired[str]
 
 
+class ListedConnection(Entry):
+    """A transfer a board listed; attribution adds the connecting train it told of and that train's margin."""
+
+    tick: int
+    now: int
+    described: str
+    first_trip: str
+    station: str
+    # line of the connecting train, None when the widget could not tell it
+    line: str | None
+    told_arrival: int
+    connecting_trip: NotRequired[str]
+    margin_s: NotRequired[int]
+
+
 class Connection(Entry):
+    """A planned transfer that ran, and whether the board offered it."""
+
+    # whether the board listed a transfer from the first train, planned or not
     shown: bool
     kept: bool
     made: bool
@@ -189,8 +207,6 @@ class Connection(Entry):
     first_trip: str
     connecting_trip: str
     station: str
-    first_live: bool
-    connecting_live: bool
     drop_reason: str | None
     margin_s: int
 
@@ -302,6 +318,7 @@ class Findings:
     )
     shown_trips: dict[TripKey, ShownTrip] = field(default_factory=dict)
     connections: dict[ConnectionKey, Connection] = field(default_factory=dict)
+    listed_connections: dict[TripKey, ListedConnection] = field(default_factory=dict)
     # each train on a board as of the last refresh before it left, by board and trip
     departures: dict[tuple[str, str], Departure] = field(default_factory=dict)
     views: Counter[str] = field(default_factory=Counter)
@@ -539,6 +556,18 @@ def evaluate_board(
                 "estimate": train["arrives"] // 1000 if train["arrives"] else arrives,
             }
             entered.append(key)
+            if transfer:
+                out.listed_connections[key] = {
+                    "at": moment.label,
+                    "board": board_id,
+                    "tick": moment.tick,
+                    "now": now_s,
+                    "described": shown_train(train),
+                    "first_trip": first.trip_id,
+                    "station": transfer["station"],
+                    "line": transfer["line"],
+                    "told_arrival": train["arrives"] // 1000,
+                }
         if best and arrives - best.arrives > REGRET_S:
             out.suboptimal.append(
                 {
@@ -562,7 +591,7 @@ def evaluate_board(
             entry["status"] = (
                 ON_THE_BOARD
                 if (better.first, better.via) in matched
-                else planned_status(board, better, moment.now_ms)
+                else planned_status(board, better, runs, moment.now_ms)
             )
     check_missed(board, realized, trips, moment, runs, out)
     check_transfers(board, realized, runs, known_until, moment, out)
@@ -600,7 +629,7 @@ def check_missed(
                 out.best_trips[key] = {"shown": True, "cause": None}
                 continue
             status = (
-                planned_status(board, j, now_s * 1000)
+                planned_status(board, j, runs, now_s * 1000)
                 if board["trains"]
                 else "no trains"
             )
@@ -631,14 +660,18 @@ def matched_trips(realized: Realized) -> set[tuple[str, str | None]]:
     }
 
 
-def planned_status(board: dict[str, Any], j: Journey, now_ms: int) -> str:
-    """Tells what the widget made, at now_ms, of the planned trip nearest a trip that ran."""
-    if j.via is None:
+def planned_status(
+    board: dict[str, Any], j: Journey, runs: dict[str, Run], now_ms: int
+) -> str:
+    """Tells what the widget made, at now_ms, of the planned trip nearest a trip that ran on the same lines."""
+    if j.via is None or j.second is None:
         return "direct"
+    lines = [runs[j.first].line, runs[j.second].line]
     near = [
         t
         for t in board["transfers"]
-        if abs(t["legs"][0]["departs"] // 1000 - j.departs) <= LEG_LATE_S
+        if [leg["line"] for leg in t["legs"]] == lines
+        and abs(t["legs"][0]["departs"] // 1000 - j.departs) <= LEG_LATE_S
     ]
     if not near:
         return "not in the trip plan"
@@ -673,11 +706,7 @@ def check_transfers(
     """Checks each planned transfer the widget kept or dropped against the connection as it ran."""
     now_ms = moment.now_ms
     origin, destination = board["board"].split("-")
-    shown_transfers = {
-        (train["departs"], train["transfer"]["station"])
-        for train in board["trains"] or []
-        if train["transfer"]
-    }
+    boarded = {r.trip_id for t, r, _ in realized if r and t["transfer"]}
     for t in board["transfers"]:
         first_leg, second_leg = t["legs"]
         at = first_leg["to"]
@@ -747,12 +776,7 @@ def check_transfers(
             entry["refreshes"] = entry.get("refreshes", 0) + 1
         if now_ms // 1000 < (first.leaves(origin) or 0):
             out.connections[key] = {
-                # a board may show a first train at its timetable departure
-                "shown": t["train"] is not None
-                and bool(
-                    {(t["train"]["departs"], at), (first_leg["departs"], at)}
-                    & shown_transfers
-                ),
+                "shown": first.trip_id in boarded,
                 "kept": t["train"] is not None,
                 "made": made,
                 "at": moment.label,
@@ -764,8 +788,6 @@ def check_transfers(
                 "first_trip": first.trip_id,
                 "connecting_trip": second.trip_id,
                 "station": at,
-                "first_live": isinstance(t["firstTrain"], dict),
-                "connecting_live": isinstance(t["connectingTrain"], dict),
                 "drop_reason": None if t["train"] else drop_reason(t, now_ms),
                 "margin_s": margin,
             }
@@ -845,11 +867,45 @@ def expected_arrival(
     return end.arrives
 
 
-def expected_margin(data: RefreshData, c: Connection) -> int | None:
+def told_connection(
+    data: RefreshData, c: ListedConnection, runs: dict[str, Run]
+) -> Run | None:
+    """Returns the connecting train a listed trip told of, the one the data of the refresh had arrive nearest
+    the arrival told, or None when none arrived within LEG_LATE_S of it."""
+    destination = c["board"].split("-")[1]
+    apart: dict[str, int] = {}
+    for r in runs.values():
+        if (
+            r.trip_id == c["first_trip"]
+            or (c["line"] is not None and r.line != c["line"])
+            or not r.serves(c["station"], destination)
+        ):
+            continue
+        end = data.stop(r.trip_id, destination)
+        if end is not None and abs(end.arrives - c["told_arrival"]) <= LEG_LATE_S:
+            apart[r.trip_id] = abs(end.arrives - c["told_arrival"])
+    return runs[min(apart, key=apart.__getitem__)] if apart else None
+
+
+def match_told_connection(
+    data: RefreshData, c: ListedConnection, runs: dict[str, Run]
+) -> None:
+    """Adds to a listed connection its connecting train and how long after the first train arrived it left."""
+    connecting = told_connection(data, c, runs)
+    leaves = connecting.leaves(c["station"]) if connecting else None
+    reaches = runs[c["first_trip"]].reaches(c["station"])
+    if connecting is not None and leaves is not None and reaches is not None:
+        c["connecting_trip"] = connecting.trip_id
+        c["margin_s"] = leaves - reaches
+
+
+def expected_margin(
+    data: RefreshData, first_trip: str, connecting_trip: str, station: str
+) -> int | None:
     """Returns how long after the expected arrival of the first train the connecting train was expected to
     leave, by a refresh's data."""
-    first = data.stop(c["first_trip"], c["station"])
-    connecting = data.stop(c["connecting_trip"], c["station"])
+    first = data.stop(first_trip, station)
+    connecting = data.stop(connecting_trip, station)
     return connecting.departs - first.arrives if first and connecting else None
 
 
@@ -868,24 +924,31 @@ def attribute_trip(
     return SCHEDULE_EXCEPTION, CHANGED_LATER
 
 
-def attribute_missed_connection(data: RefreshData, c: Connection) -> tuple[str, str]:
-    """Names the fault for a shown connection a rider missed: ours when the data of the refresh showed the miss."""
-    margin = expected_margin(data, c)
+def attribute_missed_connection(
+    data: RefreshData, c: ListedConnection
+) -> tuple[str, str]:
+    """Names the fault for a listed connection a rider missed: ours when the data of the refresh showed the miss."""
+    assert "connecting_trip" in c
+    trips = c["first_trip"], c["connecting_trip"]
+    margin = expected_margin(data, *trips, c["station"])
     if margin is None or margin >= -TIMING_S:
         return SCHEDULE_EXCEPTION, CHANGED_LATER
-    if not c["first_live"] and not c["connecting_live"]:
+    first_live, connecting_live = (
+        data.live(trip, c["station"]) is not None for trip in trips
+    )
+    if not first_live and not connecting_live:
         return OUR_FAULT, "listed with no live time for either train"
-    if not c["connecting_live"]:
+    if not connecting_live:
         return OUR_FAULT, "listed with no live time for the connecting train"
-    if not c["first_live"]:
+    if not first_live:
         return OUR_FAULT, "listed with no live time for the first train"
-    return OUR_FAULT, "listed: looked possible after rounding to whole minutes"
+    return OUR_FAULT, "listed although BART's live feed showed the miss"
 
 
 def attribute_hidden_connection(data: RefreshData, c: Connection) -> tuple[str, str]:
     """Names the fault for a connection a rider would have made that the widget dropped: ours when the
     refresh's data showed the first train still to leave and the connection holding."""
-    margin = expected_margin(data, c)
+    margin = expected_margin(data, c["first_trip"], c["connecting_trip"], c["station"])
     first = data.stop(c["first_trip"], c["origin"])
     if (
         margin is not None
@@ -916,12 +979,12 @@ def attribute_departure(data: RefreshData, d: Departure) -> tuple[str, str]:
     return SOURCE_WRONG, f"all BART data gave a later time, {where}"
 
 
-def connection_missed(c: Connection) -> bool:
-    return c["shown"] and not c["made"]
+def connection_missed(c: ListedConnection) -> bool:
+    return "margin_s" in c and connection_outcome(c["margin_s"]) == "missed"
 
 
 def connection_hidden(c: Connection) -> bool:
-    return c["made"] and not c["kept"]
+    return c["made"] and not c["kept"] and not c["shown"]
 
 
 def train_gone(d: Departure) -> bool:
@@ -929,7 +992,11 @@ def train_gone(d: Departure) -> bool:
 
 
 def attribute(
-    db: sqlite3.Connection, static: StaticGtfs, out: Findings, origin_s: int
+    db: sqlite3.Connection,
+    static: StaticGtfs,
+    runs: dict[str, Run],
+    out: Findings,
+    origin_s: int,
 ) -> None:
     """Names the fault for each rider-facing failure, by the data of the last refresh before it mattered."""
     cache: dict[int, RefreshData] = {}
@@ -961,9 +1028,12 @@ def attribute(
                 t["estimate"],
                 t["now"],
             )
+    for told in out.listed_connections.values():
+        data = at(told["tick"])
+        match_told_connection(data, told, runs)
+        if connection_missed(told):
+            told["fault"], told["why"] = attribute_missed_connection(data, told)
     for c in out.connections.values():
-        if connection_missed(c):
-            c["fault"], c["why"] = attribute_missed_connection(at(c["tick"]), c)
         if connection_hidden(c):
             c["fault"], c["why"] = attribute_hidden_connection(at(c["tick"]), c)
     for d in out.departures.values():
@@ -1004,7 +1074,7 @@ def rider_view(out: Findings) -> dict[str, Experience]:
     best = out.best_trips.values()
     shown_trips = out.shown_trips.values()
     connections = out.connections.values()
-    on_board = [c for c in connections if c["shown"]]
+    told = [c for c in out.listed_connections.values() if "margin_s" in c]
     made = [c for c in connections if c["made"]]
     views = out.views["total"]
     return {
@@ -1023,8 +1093,8 @@ def rider_view(out: Findings) -> dict[str, Experience]:
         "connection_missed": experience(
             "Rider missed a listed connection",
             "listed connections",
-            len(on_board),
-            [c for c in connections if connection_missed(c)],
+            len(told),
+            [c for c in told if connection_missed(c)],
         ),
         "connection_hidden": experience(
             "Rider wasn't shown a connection they could have made",
@@ -1080,14 +1150,16 @@ def rider_failures(out: Findings) -> list[FailureRow]:
                 t,
                 t["lost_s"],
             )
-    for c in out.connections.values():
-        if connection_missed(c):
+    for listed in out.listed_connections.values():
+        if connection_missed(listed):
+            assert "margin_s" in listed
             add(
                 "connection_missed",
-                c["at"],
-                f"{c['planned']}, margin {c['margin_s']} s",
-                c,
+                listed["at"],
+                f"{listed['described']}, margin {listed['margin_s']} s",
+                listed,
             )
+    for c in out.connections.values():
         if connection_hidden(c):
             add(
                 "connection_hidden",
@@ -1285,7 +1357,7 @@ def run(args: argparse.Namespace) -> None:
         out = Findings()
         for record in records:
             evaluate(record, runs, known_until, trips, out)
-        attribute(db, static, out, gtfs_origin_s(service_day(ticks[0])))
+        attribute(db, static, runs, out, gtfs_origin_s(service_day(ticks[0])))
     print(
         f"replayed {len(replayed)} refreshes; trains known until {time_of_day(known_until)}"
     )

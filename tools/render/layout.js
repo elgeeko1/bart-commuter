@@ -106,7 +106,7 @@ const STATES = [
   },
   {
     name: "transfer",
-    title: "Rockridge to Fremont, changing trains at MacArthur and 19th St",
+    title: "Rockridge to Fremont, changing trains at MacArthur",
     stations: "rock frmt",
     now: clockTime(8, 4),
     fixtures: {

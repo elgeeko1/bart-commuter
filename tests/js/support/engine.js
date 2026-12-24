@@ -244,8 +244,9 @@ export const via19th = (departs, wait = 1) => [
  * One step of the transfer day, minutes after TRANSFER_DAY_START, with trips planned 4, 24, 44 and 64
  * minutes out from Rockridge and 6, 26, 46 and 66 from Fremont unless overridden.
  * @param {{ rock?: number[], mcar?: number[], frmt?: number[], t19?: number[], etdDown?: boolean,
- *   outbound?: number[][][], inbound?: number[][][], feed?: object[] }} live  ETD minutes at each station,
- *   planned trips, and GTFS-RT trips; the feed is broken without them
+ *   outbound?: number[][][], inbound?: number[][][], feed?: object[], fremont?: string }} live  ETD minutes at
+ *   each station, planned trips, and GTFS-RT trips; the feed is broken without them, and fremont is the
+ *   whole ETD response there
  */
 export function transferStep(min, live) {
   const now = TRANSFER_DAY_START + min * MIN;
@@ -253,7 +254,7 @@ export function transferStep(min, live) {
     etd: {
       ROCK: rockSouth(live.rock ?? []),
       MCAR: mcarSouth(live.mcar ?? []),
-      FRMT: frmtNorth(live.frmt ?? []),
+      FRMT: live.fremont ?? frmtNorth(live.frmt ?? []),
       "19TH": nineteenthNorth(live.t19 ?? []),
     },
     schedule: {},

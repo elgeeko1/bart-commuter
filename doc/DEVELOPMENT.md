@@ -101,7 +101,16 @@ A board with no usable source, including one where every source is unsure of a t
 
 ## Transfers
 
-A commute board merges its direct trains with the trip planner's trips of two legs. BART publishes no live data on connections, so each trip with a transfer is checked against live trains, and boards without a key, or whose trip plan fails, show direct trains alone. A commute whose stations share no line has no direct trains, and without the trip plan it has no data.
+A commute board merges its direct trains with trips of two legs, from the trip planner and [built from the feed](#trips-built-from-the-feed). BART publishes no live data on connections, so each planned trip with a transfer is checked against live trains, and boards without a key, or whose trip plan fails or has no trip with a transfer, show direct trains alone. A commute whose stations share no line has no direct trains, and without the trip plan it has no data.
+
+### Trips built from the feed
+
+The trip planner offers one route at a time, and leaves out others that arrive sooner: of 775 fastest trips that boards of planned trips alone hid from riders from 2026-11-08 to 2026-11-17, though the data showed them, it had not offered 553. The GTFS-RT feed lists every stop of every train, so the script also builds trips from it.
+
+- Each feed train leaving the origin within the GTFS-RT horizon that does not itself reach the destination is paired with the connecting train that arrives soonest, over every station in `TRANSFER_STATIONS`. A first train whose ETD estimate is cancelled makes no trip.
+- A trip arriving later than the horizon plus the shortest planned trip is dropped, since a train the feed does not list yet could arrive sooner.
+- Where a built trip and a planned one leave on the same train, the built one stands, unless its connection leaves after the horizon and the planned trip arrives sooner. The feed may then lack the train the plan connects to.
+- The feed omits final stops, so trips to the last station of a line come from the plan alone.
 
 ### Matching legs to live trains
 
@@ -115,8 +124,10 @@ Each leg is matched to the live trains at its origin that stop later at the leg'
 
 The first train's delay is its live departure minus its timetable departure, and it reaches the transfer station at its timetable arrival plus that delay. The connecting train's live departure counts the same way. Delays round to whole minutes, the resolution of both ETD and the trip planner, since a live departure also carries the seconds of the run.
 
-- **The Grand Meet** (`GRAND_MEET`): the last trains of the night meet at MacArthur and hold for each other, so a transfer there whose connecting train is timetabled at 12:51 or 12:52 AM always holds. Those are the connecting departures the trip planner gave for the 2026-11-06 timetable.
-- **Every other transfer** holds when the connecting train's departure, live or else timetabled, is no earlier than the first train reaches the station (`TRANSFER_SLACK_MIN`, 0 minutes; ETD and the trip planner give whole minutes, so seconds would not be meaningful). The transfer stations are the trip planner's.
+- **The Grand Meet** (`GRAND_MEET`): the last trains of the night meet at MacArthur and hold for each other, so a transfer there whose connecting train is timetabled at 12:51 or 12:52 AM always holds, even when no live train runs the connection within the matching window. The planner has northbound riders change at 19th St instead, where the trains of the meet are timetabled at 12:45 AM, so a transfer there at that time holds too. From 2026-11-08 to 2026-11-17, the last trips from Embarcadero to Downtown Berkeley and from Fremont to Rockridge made the connection at MacArthur on all 18 occasions that could be checked.
+- **A trip built from the feed** connects when the feed has the connecting train leave no earlier than the first train arrives, to the second. Trains running in the same direction wait for each other at MacArthur, and at 19th St northbound (`HOLDING_TRANSFERS`), so there the connecting train may be predicted to leave up to a minute earlier (`HOLD_S`). In the minute before the first train left, a connection predicted to miss by less than 30 seconds was made 80 to 96% of the time at those stations, and 35% of the time at MacArthur between trains running in opposite directions.
+- **Every other planned transfer** holds when the connecting train's departure, live or else timetabled, is no earlier than the first train reaches the station (`TRANSFER_SLACK_MIN`, 0 minutes; ETD and the trip planner give whole minutes, so seconds would not be meaningful).
+- **Orange and Yellow riders change at MacArthur** (`SHARED_TRACK_TRANSFER`), where both lines stop after sharing track through 12th and 19th St, although the planner names 19th St northbound. Of the northbound connections between these lines that could be made at any of the three stations from 2026-11-08 to 2026-11-17, riders changing at MacArthur made 1,038 of 1,046 and at 19th St 904. Elsewhere, when the same train connects at several stations, a built trip names the one with the longest wait, and a planned trip the planner's.
 - BART's timed transfers (MacArthur southbound, 19th St Oakland northbound, and Bay Fair between the Dublin/Pleasanton and Berryessa lines) get no hold of their own. Replaying 183 timed connections from 2026-11-06 and 2026-11-07, a connection being made when its train left no more than 30 seconds before the first train arrived: holding them whenever the first train was at most 2 minutes late missed 10 and hid 19 that a rider made, and keeping every one missed 23, while comparing live times as above missed 10 and hid 10. A 1-minute slack missed 2 but hid 61.
 - With neither leg known, the trip keeps the planner's connection.
 
@@ -129,7 +140,7 @@ A trip that holds is shown at its first train's departure, live or timetabled. S
 
 ### Fastest trips
 
-A direct train's arrival is its departure plus the shortest direct run in the trip plan; trains between two stations share track, so one run time serves every line. A trip plan that has trips with a transfer but no direct trip gives no run time, so the board logs it and shows its direct trains alone.
+A direct train arrives when the feed has it arrive. Where the feed does not list the train or its arrival, the arrival is its departure plus the shortest direct run in the trip plan; trains between two stations share track, so one run time serves every line. A trip plan that has trips with a transfer but no direct trip gives no run time, so the board logs it and shows its direct trains alone.
 
 - Trips are sorted by departure, and a trip is dropped when another leaving no earlier arrives sooner, or as soon while leaving later or without a transfer. Arrival times therefore increase down the list, and a direct train wins a tie.
 - Direct trains end at the earlier of the direct source's last complete time and the trip plan's last trip, since a trip the plan omits could beat a train after that. A trip from the plan stays when its first train runs late past the plan's last departure, up to the direct source's last complete time. A commute whose trip plan has no transfers keeps its direct list unchanged.
@@ -348,6 +359,7 @@ bart-corpus replay /tmp/DAY.sqlite --report /tmp/replay.json
 - errors, harness errors and warnings, by message
 - each shown trip's arrival for a rider who takes it, changing to the first train that serves the destination, against the best arrival of any trip leaving no earlier, with at most one transfer. A rider makes a connection whose train left no more than 30 seconds before the first train's recorded arrival, since the recorded times are no finer
 - trips that no later trip beat and that a list omits, before its last trip
+- each listed connection by the connecting train the board told of, which is the one that the data of that refresh had arrive nearest the arrival the widget estimated, so trips built from the feed count alike
 - each planned transfer's connection as it ran, matched to the planned trains as the widget matches live trains: held, tight (the connecting train left up to 30 seconds before the first arrived), or missed; those dropped although a rider made the connection, with the rule that dropped them, and those kept although a rider missed it.
 - arrival estimates against actual arrivals
 

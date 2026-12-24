@@ -235,12 +235,28 @@ def connection(shown: bool, kept: bool, made: bool, **changes: Any) -> rp.Connec
         "first_trip": "T1",
         "connecting_trip": "T2",
         "station": "XFER",
-        "first_live": True,
-        "connecting_live": True,
         "drop_reason": None,
         "margin_s": 2 * MIN,
     } | changes
     return cast(rp.Connection, fields)
+
+
+def listed_connection(margin_s: int | None, **changes: Any) -> rp.ListedConnection:
+    """A listed connection by its margin, None when no train that ran matches the one told of."""
+    fields: dict[str, Any] = {
+        "at": "17:02:00 ORIG DEST",
+        "board": BOARD,
+        "tick": TICK,
+        "now": T0 - MIN,
+        "described": "transfer 17:00:00 YELLOW via XFER",
+        "first_trip": "T1",
+        "station": "XFER",
+        "line": "ORANGE",
+        "told_arrival": T0 + 30 * MIN,
+    } | changes
+    if margin_s is not None:
+        fields |= {"connecting_trip": "T2", "margin_s": margin_s}
+    return cast(rp.ListedConnection, fields)
 
 
 def departure(shown_late_by: int, **changes: Any) -> rp.Departure:
@@ -314,7 +330,7 @@ def test_attribute_names_a_fault_for_each_failure_only(tmp_path: Path) -> None:
     )
     out.no_data_boards.append({"at": "17:05:00 ORIG DEST", "board": BOARD})
     with closing(sqlite3.connect(path)) as db:
-        rp.attribute(db, TIMED, out, T0)
+        rp.attribute(db, TIMED, {}, out, T0)
     trip = out.best_trips[BOARD, "T1", "XFER"]
     assert trip["shown"] is False
     assert named(trip) == (rp.OUR_FAULT, "BART's trip planner did not offer it")
@@ -379,7 +395,7 @@ def test_attribute_weighs_each_failure_against_what_the_board_told_at_that_refre
     out.departures[BOARD, "first"] = departure(0, **left)
     out.departures[BOARD, "second"] = departure(0, tick=LATER_TICK, **left)
     with closing(sqlite3.connect(path)) as db:
-        rp.attribute(db, TIMED, out, T0)
+        rp.attribute(db, TIMED, {}, out, T0)
     planner = (rp.OUR_FAULT, "BART's trip planner did not offer it")
     changed = (rp.SCHEDULE_EXCEPTION, rp.CHANGED_LATER)
     assert [named(b) for b in out.best_trips.values() if b["shown"] is False] == [
@@ -415,7 +431,9 @@ def failing_findings() -> rp.Findings:
     out.best_trips[BOARD, "OK", None] = {"shown": True, "cause": None}
     out.shown_trips[BOARD, "B", None] = shown_trip(True, status="direct", **FAULT)
     out.shown_trips[BOARD, "OK", None] = shown_trip(False)
-    out.connections[BOARD, 0] = connection(True, True, False, **FAULT)
+    out.listed_connections[BOARD, "T1", "XFER"] = listed_connection(-MIN, **FAULT)
+    out.listed_connections[BOARD, "T2", "XFER"] = listed_connection(2 * MIN)
+    out.listed_connections[BOARD, "T3", "XFER"] = listed_connection(None)
     out.connections[BOARD, 1] = connection(
         False, False, True, drop_reason="first train not running", **FAULT
     )
@@ -481,7 +499,7 @@ def test_rider_failures_lists_every_failure_once_with_its_fault() -> None:
         (
             "connection_missed",
             "17:02:00 ORIG DEST",
-            "17:00:00 YELLOW to XFER, 17:07:00 ORANGE, margin 120 s",
+            "transfer 17:00:00 YELLOW via XFER, margin -60 s",
             None,
         ),
         (

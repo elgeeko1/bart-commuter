@@ -14,6 +14,7 @@ import {
   R,
   TRANSFER_DAY_START,
   Y,
+  cancelled,
   dots,
   failedSources,
   replayStep,
@@ -28,7 +29,7 @@ const TRUNCATED_FEED = FIXTURES.feed.slice(0, 20);
 test("transfer day 8:00 AM: trips with a transfer replace a permanent No trains", async () => {
   const r = await replayStep(transferStep(0, ON_TIME));
   expect(r.output, "output").toEqual(
-    "Rockridge to Fremont in 4 minutes, transfer at MacArthur, next 24 and 44. Fremont to Rockridge in 6 minutes, transfer at 19th St Oakland, next 26 and 46.",
+    "Rockridge to Fremont in 4 minutes, transfer at MacArthur, next 24 and 44. Fremont to Rockridge in 6 minutes, transfer at MacArthur, next 26 and 46.",
   );
   expect(failedSources(r), "failed sources").toEqual([
     "ROCK-MCAR GTFS-RT",
@@ -139,7 +140,7 @@ test("transfer day 8:50 AM: the earliest of two live trains in the window of a l
 test("transfer day 9:00 AM: live times down show timetable trips with transfers", async () => {
   const r = await replayStep(transferStep(60, { etdDown: true }));
   expect(r.output, "output").toEqual(
-    "Rockridge to Fremont scheduled in 4 minutes, transfer at MacArthur, next 24 and 44. Fremont to Rockridge scheduled in 6 minutes, transfer at 19th St Oakland, next 26 and 46.",
+    "Rockridge to Fremont scheduled in 4 minutes, transfer at MacArthur, next 24 and 44. Fremont to Rockridge scheduled in 6 minutes, transfer at MacArthur, next 26 and 46.",
   );
   expect(texts(r.widgets.medium.widget).slice(2, 4), "medium").toEqual(["9:04 AM", "MacArthur"]);
   expect(texts(r.widgets.accessoryInline.widget), "inline").toEqual(["ROCK\u2192 9:04 AM  FRMT\u2192 9:06 AM"]);
@@ -454,7 +455,8 @@ test("a GTFS-RT train of unknown line leaves its leg unknown", async () => {
   // the feed has the first train, and a connecting train that fits both Orange and Red
   const feed = [
     { platforms: ["C40-1", "C30-1", "C20-1", "C10-1", "K30-1"], firstMin: 5 },
-    { platforms: ["K30-2", "R10-2", "R20-2"], firstMin: 27 },
+    // the feed leaves out Downtown Berkeley when it is the final stop, so it gives no arrival there
+    { platforms: ["K30-2", "R10-2"], firstMin: 27 },
   ];
   const r = await walnutCreekStep((now) => [viaMacArthurNorth(now + 5 * MIN, 4)], { etdDown: true, feed }).run();
   assertClean(r);
@@ -572,4 +574,177 @@ test("a commute whose trip plan holds only transfers shows its direct trains and
   assertClean(r);
   expect(r.warnings, "warnings").toContain("DBRK-EMBR schedule: no direct trip in the trip plan");
   expect(r.output.split(". ")[0], "output").toEqual("Downtown Berkeley to Embarcadero in 5 minutes, next 25");
+});
+
+// GTFS-RT trains by line and direction, each at platforms of some of its stations
+const GREEN_SOUTH = ["A90-1", "A50-1", "M10-1", "M16-1"]; // Fremont, Bay Fair, West Oakland, Embarcadero
+const YELLOW_NORTH = ["M10-2", "K20-3", "K30-3", "C10-2", "C20-2"]; // West Oakland, 19th St, MacArthur, Rockridge, Orinda
+const ORANGE_NORTH = ["A90-2", "A10-2", "K20-2", "K30-2", "R10-2"]; // Fremont, Lake Merritt, 19th St, MacArthur, Ashby
+const YELLOW_SOUTH = ["C20-1", "C10-1", "K30-1", "K20-1"]; // Orinda, Rockridge, MacArthur, 19th St
+const ORANGE_SOUTH = ["R10-1", "K30-4", "A10-1", "A90-1", "S20-1"]; // Ashby, MacArthur, Lake Merritt, Fremont, Warm Springs
+
+const train = (platforms, minutes) => ({ platforms, minutes });
+
+// the answer for one direction, 0 from Rockridge to Fremont and 1 back, with live times from the feed alone
+async function feedAnswer(direction, feed, live = {}) {
+  const r = await transferStep(0, { etdDown: true, feed, ...live }).run({ mode: "shortcuts" });
+  assertClean(r);
+  return r.output.split(". ")[direction];
+}
+
+test("a trip the planner does not offer is built from the feed", async () => {
+  // by Green and Yellow, leaving Fremont after the 8:06 AM planned trip and arriving at 8:55, before the 8:26 AM one
+  const answer = await feedAnswer(1, [train(GREEN_SOUTH, [10, 25, 40, 47]), train(YELLOW_NORTH, [42, 46, 50, 55, 60])]);
+  expect(answer).toEqual("Fremont to Rockridge scheduled in 6 minutes, transfer at MacArthur, next 10 and 26.");
+  // without the planned trip before it, the trip leads the board
+  const plan = { inbound: [66, 86].map((m) => via19th(TRANSFER_DAY_START + m * MIN)) };
+  const alone = [train(GREEN_SOUTH, [10, 25, 40, 47]), train(YELLOW_NORTH, [42, 46, 50, 55, 60])];
+  expect(await feedAnswer(1, alone, plan)).toStartWith("Fremont to Rockridge in 10 minutes, transfer at West Oakland");
+});
+
+test("a trip built from the feed is dropped when a train not listed yet could arrive sooner", async () => {
+  // the shortest planned trip takes 44 minutes, so a train leaving after the feed ends at 8:43 could arrive at 9:27
+  const arriving = (min) => [train(GREEN_SOUTH, [10, 25, 40, 47]), train(YELLOW_NORTH, [42, 46, 50, min, min + 5])];
+  const plan = { inbound: [66, 86].map((m) => via19th(TRANSFER_DAY_START + m * MIN)) };
+  expect(await feedAnswer(1, arriving(87), plan)).toStartWith("Fremont to Rockridge in 10 minutes");
+  expect(await feedAnswer(1, arriving(88), plan)).toStartWith("Fremont to Rockridge scheduled in 66 minutes");
+});
+
+test("a connection between trains running the same way holds for a minute where they wait", async () => {
+  // Yellow reaches MacArthur at 8:13, and Orange is predicted to leave this many minutes later
+  const leaving = (min) => [
+    train(YELLOW_SOUTH, [8, 10, 13, 16]),
+    train(ORANGE_SOUTH, [13 + min - 4, 13 + min, 25, 55, 60]),
+  ];
+  const plan = { outbound: [30, 50].map((m) => viaMacArthur(TRANSFER_DAY_START + m * MIN)) };
+  expect(await feedAnswer(0, leaving(-1), plan)).toStartWith("Rockridge to Fremont in 10 minutes");
+  expect(await feedAnswer(0, leaving(-1.1), plan)).toStartWith("Rockridge to Fremont scheduled in 30 minutes");
+});
+
+test("a connection at MacArthur between trains running opposite ways gets no hold", async () => {
+  // southbound Yellow reaches MacArthur in 23 minutes, and northbound Orange is predicted to leave min minutes later
+  const answer = async (min) => {
+    const feed = [
+      train(["C40-1", "C10-1", "K30-1", "K20-1"], [5, 20, 23, 26]),
+      train(["A10-2", "K30-2", "R20-2", "R30-2"], [15, 23 + min, 29, 31]),
+    ];
+    const r = await walnutCreekStep((now) => [viaMacArthurNorth(now + 60 * MIN, 4)], { etdDown: true, feed }).run();
+    assertClean(r);
+    return r.output;
+  };
+  expect(await answer(0)).toStartWith("Walnut Creek to Downtown Berkeley in 5 minutes, transfer at MacArthur");
+  expect(await answer(-0.1)).toStartWith("Walnut Creek to Downtown Berkeley scheduled in 60 minutes");
+});
+
+test("riders change between Orange and Yellow at MacArthur though 19th St gives a longer wait", async () => {
+  const answer = await feedAnswer(1, [
+    train(ORANGE_NORTH, [6, 32, 36, 40, 43]),
+    train(YELLOW_NORTH, [34, 39, 41, 45, 50]),
+  ]);
+  expect(answer).toStartWith("Fremont to Rockridge in 6 minutes, transfer at MacArthur");
+});
+
+test("a first train ETD reports cancelled makes no trip", async () => {
+  const feed = [train(GREEN_SOUTH, [10, 25, 40, 47]), train(YELLOW_NORTH, [42, 46, 50, 55, 60])];
+  const green = (estimate) => ({
+    etdDown: false,
+    inbound: [66, 86].map((m) => via19th(TRANSFER_DAY_START + m * MIN)),
+    fremont: etdResponse("FRMT", "Fremont", [["GREEN", "DALY", "Daly City", "South", [estimate]]]),
+  });
+  expect(await feedAnswer(1, feed, green(10))).toStartWith("Fremont to Rockridge in 10 minutes");
+  expect(await feedAnswer(1, feed, green(cancelled(10)))).toStartWith("Fremont to Rockridge scheduled in 66 minutes");
+});
+
+test("the plan names the line of a connecting train the feed cannot tell", async () => {
+  // from MacArthur to Richmond the connecting train fits Orange and Red
+  const step = walnutCreekStep((now) => [viaMacArthurNorth(now + 5 * MIN, 4)], {
+    etdDown: true,
+    feed: [
+      train(["C40-1", "C10-1", "K30-1", "K20-1"], [5, 20, 23, 26]),
+      train(["K30-2", "R10-2", "R20-2", "R30-2"], [27, 30, 32, 34]),
+    ],
+  });
+  const r = await step.run({ mode: undefined, family: "small", params: { widget: "wcrk dbrk" } });
+  assertClean(r);
+  expect(dots(r.widget).slice(0, 2)).toEqual([Y, ORANGE]);
+});
+
+test("a planned trip stands when a train the feed does not list yet may connect sooner", async () => {
+  // the only Orange train listed leaves MacArthur at 8:50, after the feed ends, and reaches Fremont
+  // at 9:30, while the plan connects at 8:46 and arrives at 9:28
+  const answer = await feedAnswer(
+    0,
+    [train(YELLOW_SOUTH, [38, 40, 43, 46]), train(ORANGE_SOUTH, [46, 50, 60, 90, 94])],
+    { outbound: [viaMacArthur(TRANSFER_DAY_START + 40 * MIN)] },
+  );
+  expect(answer).toEqual("Rockridge to Fremont scheduled in 40 minutes, transfer at MacArthur");
+});
+
+test("a direct train arrives when the feed has it arrive", async () => {
+  // the 8:10 AM Red train is slowed and reaches Embarcadero at 8:45, after a transfer leaving at 8:12
+  const now = TRANSFER_DAY_START;
+  const fixtures = {
+    etd: {
+      DBRK: etdResponse("DBRK", "Downtown Berkeley", [["RED", "MLBR", "Millbrae", "South", [10]]]),
+      EMBR: etdResponse("EMBR", "Embarcadero", []),
+      MCAR: etdResponse("MCAR", "MacArthur", []),
+    },
+    schedule: {},
+    depart: {
+      "DBRK-EMBR": planResponse([
+        [[7, "DBRK", "EMBR", now + 10 * MIN, now + 30 * MIN]],
+        [
+          [4, "DBRK", "MCAR", now + 52 * MIN, now + 57 * MIN],
+          [1, "MCAR", "EMBR", now + 60 * MIN, now + 74 * MIN],
+        ],
+      ]),
+      "EMBR-DBRK": planResponse([]),
+    },
+    feed: feedOfTrips(
+      [
+        train(["R20-1", "K30-1", "M10-1", "M16-1", "M20-1"], [10, 30, 40, 45, 47]),
+        train(["R20-1", "K30-4", "A10-1", "A20-1"], [12, 17, 24, 28]),
+        train(["C10-1", "K30-1", "M10-1", "M16-1"], [16, 20, 30, 35]),
+      ],
+      { now },
+    ),
+  };
+  const r = await runScript({ now, fixtures, mode: "shortcuts", params: { shortcut: "dbrk embr" } });
+  assertClean(r);
+  expect(r.output.split(". ")[0]).toStartWith("Downtown Berkeley to Embarcadero in 12 minutes, transfer at MacArthur");
+});
+
+test("transfer day 12:01 AM: the last northbound connection holds for a late first train", async () => {
+  // planned to change at 19th St at 12:45 AM; the first train runs 6 minutes late
+  const start = 16 * 60 + 1;
+  const now = TRANSFER_DAY_START + start * MIN;
+  const step = transferStep(start, {
+    frmt: [12],
+    outbound: [viaMacArthur(now + 300 * MIN)],
+    inbound: [via19th(now + 6 * MIN), via19th(now + 300 * MIN)],
+  });
+  const r = await step.run({ mode: "shortcuts" });
+  assertClean(r);
+  expect(r.output).toEqual(
+    "No trains, Rockridge to Fremont. Fremont to Rockridge scheduled in 12 minutes, transfer at MacArthur, last train.",
+  );
+});
+
+test("transfer day 12:20 AM: the last connection holds though its train runs past the matching window", async () => {
+  // the feed lists no Yellow train at 19th St from 12:44 to 12:55 AM, and one at 12:58
+  const start = 16 * 60 + 20;
+  const now = TRANSFER_DAY_START + start * MIN;
+  const last = [
+    [3, "FRMT", "19TH", now + 2 * MIN, now + 24 * MIN],
+    [2, "19TH", "ROCK", now + 25 * MIN, now + 31 * MIN],
+  ];
+  const step = transferStep(start, {
+    frmt: [2],
+    outbound: [viaMacArthur(now + 300 * MIN)],
+    inbound: [last, via19th(now + 300 * MIN)],
+    feed: [train(YELLOW_NORTH, [34, 38, 41, 45, 50])],
+  });
+  const r = await step.run({ mode: "shortcuts" });
+  assertClean(r);
+  expect(r.output.split(". ")[1]).toStartWith("Fremont to Rockridge scheduled in 2 minutes, transfer at MacArthur");
 });

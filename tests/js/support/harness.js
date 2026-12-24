@@ -238,15 +238,16 @@ export function ascii(text) {
 /**
  * Builds a GTFS-RT feed of trips that depart their platforms a minute apart, from firstMin after now,
  * with a header timestamp ageSec before now, in epoch ms.
- * @param {{ platforms: string[], firstMin?: number, relationship?: number, skipped?: number[] }[]} trips
+ * @param {{ platforms: string[], firstMin?: number, minutes?: number[], relationship?: number,
+ *   skipped?: number[] }[]} trips  minutes gives the departure from each platform in place of firstMin,
  *   relationship is the schedule_relationship of the trip; skipped lists indexes of SKIPPED stops
  */
 export function feedOfTrips(trips, { now, ageSec = 0 }) {
   const nowSec = now / 1000;
-  const entities = trips.flatMap(({ platforms, firstMin = 1, relationship, skipped = [] }) => {
+  const entities = trips.flatMap(({ platforms, firstMin = 1, minutes, relationship, skipped = [] }) => {
     const descriptor = relationship === undefined ? [] : field(1, varintField(4, relationship));
     const updates = platforms.flatMap((p, k) => {
-      const stop = [...field(4, ascii(p)), ...field(3, varintField(2, nowSec + 60 * (firstMin + k)))];
+      const stop = [...field(4, ascii(p)), ...field(3, varintField(2, nowSec + 60 * (minutes?.[k] ?? firstMin + k)))];
       return field(2, skipped.includes(k) ? [...stop, ...varintField(5, 1)] : stop);
     });
     return field(2, field(3, [...descriptor, ...updates]));
