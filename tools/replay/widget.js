@@ -70,6 +70,7 @@ async function replay(line) {
       now: refresh.now,
       fixtures,
       mode: "shortcuts",
+      bothTrips: true,
       params: { shortcut: commute },
       epilogue: CAPTURE,
     });

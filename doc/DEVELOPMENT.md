@@ -1,10 +1,12 @@
 # Developer notes
 
-`bart-commuter.js` is a single Scriptable script with no dependencies. For each run it parses one or two station codes into two boards, loads departures for both in parallel, then renders a widget for the requesting widget family, speaks a summary under Siri, or presents a medium widget in the app. Scriptable APIs used are documented at [docs.scriptable.app](https://docs.scriptable.app). Rider-facing design follows the [product guidelines](PRODUCT_GUIDELINES.md).
+`bart-commuter.js` is a single Scriptable script with no dependencies. For each run it parses one or two station codes, picks the [board](#boards) to show, loads its departures, then renders a widget for the requesting widget family, speaks a summary under Siri, or presents a medium widget in the app. Scriptable APIs used are documented at [docs.scriptable.app](https://docs.scriptable.app). Rider-facing design follows the [product guidelines](PRODUCT_GUIDELINES.md).
 
 ## Boards
 
-- Two stations, Home and Work, make a commute: board Home to Work, then board Work to Home. A board holds direct trains, those that stop at the origin and later at the destination, and trips with one transfer from the trip planner, as described in [Transfers](#transfers).
+- Two stations, Home and Work, make a commute of two boards: outbound, Home to Work, and return, Work to Home. A run loads and shows one of them, in every widget family, in the app and in speech: return from 1 PM to 2 AM BART time (`RETURN_TRIP_START_MIN`, `RETURN_TRIP_END_MIN`), and outbound otherwise. iOS decides when a widget reloads, so the change can appear some minutes late.
+- The constant `SHOW_BOTH_TRIPS` makes a run load both boards in parallel and show them together, except on the circular Lock Screen widget, which has room for one. It is off, and riders have no setting for it. Tests and `bart-corpus replay` turn it on through the `bothTrips` option of the test harness to check both directions in one run.
+- A commute board holds direct trains, those that stop at the origin and later at the destination, and trips with one transfer from the trip planner, as described in [Transfers](#transfers).
 - Each source classifies a train as serving a commute board, not serving it, or unsure. A board shows confirmed trains only, and a source fails for that board when an unsure train departs no later than the last train it would show, so a train that might be the next one to the destination is never left out silently. The source order then moves on to the next source.
 - One station makes a single board of every train leaving it, on every line and in both directions.
 - Widgets name only the stations the user entered, never a train's own destination.
@@ -97,7 +99,7 @@ The live trains are ETD's, plus each GTFS-RT train that no ETD train of its line
 
 This order applies to a board's direct trains. A commute board also loads its trip plan for [transfers](#transfers), whatever source served its direct trains, and a commute whose stations share no line skips the direct sources.
 
-A board with no usable source, including one where every source is unsure of a train, has no data rather than an error: Home Screen widgets show the SF Symbol `icloud.slash` where the departure time would be, the rectangular Lock Screen widget "No data", and the circular and inline ones `--`. Siri says so for that board, and the other board renders normally. A board with no trains shows the SF Symbol `nosign` in place of its departure time instead. Source failures go to `console.warn`. Only invalid station lists and unexpected exceptions render an error widget or throw.
+A board with no usable source, including one where every source is unsure of a train, has no data rather than an error: Home Screen widgets show the SF Symbol `icloud.slash` where the departure time would be, the rectangular Lock Screen widget "No data", and the circular and inline ones `--`. Siri says so for that board. When both trips show, the other board renders normally. A board with no trains shows the SF Symbol `nosign` in place of its departure time instead. Source failures go to `console.warn`. Only invalid station lists and unexpected exceptions render an error widget or throw.
 
 ## Transfers
 
@@ -147,12 +149,13 @@ A direct train arrives when the feed has it arrive. Where the feed does not list
 
 ### Display
 
-- Small: the line after the next departure time starts under the time and has the transfer symbol (SF Symbol `arrow.triangle.branch`), the connecting line's dot, and the transfer station; a direct trip has no transfer line. A 1pt rule divides the two trips. Small has no updated line. Text grows into the rows a widget does not need: the departure time, later trains, and heading are largest with no transfer lines and smaller with one or two, and a one-station widget has the largest departure time (`SMALL_TWO_TRIPS`, `SMALL_ONE_STATION`). Both trips share one set of sizes. A larger heading applies only when every trip shows its full station names unshrunk.
+A commute showing one trip has the layout of a one-station widget, with the destination in its heading and the transfer lines below. The rules about two trips apply when `SHOW_BOTH_TRIPS` is on.
+
+- Small: the line after the next departure time starts under the time and has the transfer symbol (SF Symbol `arrow.triangle.branch`), the connecting line's dot, and the transfer station; a direct trip has no transfer line. A 1pt rule divides the two trips. Small has no updated line. Text grows into the rows a widget does not need: the departure time, later trains, and heading are largest with no transfer lines and smaller with one or two, and a widget showing one board has the largest departure time (`SMALL_TWO_TRIPS`, `SMALL_ONE_BOARD`). Two trips share one set of sizes. A larger heading applies only when every trip shows its full station names unshrunk.
 - Medium: a "BART Commuter" header and a rule top the widget, with the updated line at the right of the header, then one column per trip, with the same transfer line after the next departure time. Rows stay level across columns: a direct trip leaves a blank line when the other trip has a transfer, and the later trains or last-train words share a fixed-height row (`COLUMN_LATER_HEIGHT`).
 - Large: trips stack one above the other, divided by the same rule. The same header and rule top the widget, with the updated line at the right of the header. Each trip's route spans one line, the arrow and destination smaller and gray as on Small. Below it, the left column has the next departure, and the same transfer line, starting under the time. The right column starts at the center, a little below the top of the departure, with the later trains, indented. Type runs about 30 percent larger than on Medium (`STACKED_SIZES`). Later trains have a gap between them, a later train's transfer comes directly below it, and the list stops at `LIST_ROWS` rows.
 - Later trains and their transfer lines are italic, with line dots at reduced strength (`LATER_DOT_STRENGTH`), mixed with the widget background.
 - Last train (SF Symbol `flag.checkered`): a next departure that is the last has the flag and the words on a line below it, the flag under the departure time. A later train that is the last has the flag after its time. On the rectangular Lock Screen widget the flag and the words follow a last next departure, and the circular widget shows the flag alone on a line below. The flag and words are gray and regular weight, since a color would read as a line color, at the size of the later trains.
-- Circular Lock Screen: the first trip before 1 PM BART time, then the second (`RETURN_TRIP_MIN`).
 - Later trains set am and pm in lower case, with no space after the time except on Large.
 - A transfer station shows its name when the line, with its text shrunk to 80%, fits the measured width, and its code otherwise.
 - Lock Screen widgets show the next trip unchanged. Siri names the next trip's transfer station.
@@ -196,9 +199,9 @@ JavaScript tests use `bun test`, whose engine is JavaScriptCore, the one Scripta
 
 | Path | Covers |
 | -- | -- |
-| `tests/js/engine/` | The engine against captured and synthetic data: boards, source selection and deadlines, rendering, launch parameters, the timetable, GTFS-RT, a disrupted morning step by step, and transfers |
+| `tests/js/engine/` | The engine against captured and synthetic data: boards, source selection and deadlines, rendering, launch parameters, the timetable, GTFS-RT, a disrupted morning step by step, transfers, and the trip a commute shows by time of day |
 | `tests/js/loader.test.js` | The loader and its compact copy in `README.md`, on an in-memory file system and network, including a seeded random sequence of runs |
-| `tests/js/layout.test.js` | Every single station and ordered station pair, in each Home Screen family and the rectangular Lock Screen widget, from a synthetic timetable with the widest clock times, against SF Pro metrics |
+| `tests/js/layout.test.js` | Every ordered station pair showing one trip, and every single station and ordered station pair showing both, in each Home Screen family and the rectangular Lock Screen widget, from a synthetic timetable with the widest clock times, against SF Pro metrics |
 | `tests/js/render.test.js` | The layout of the [widget images](#widget-images) |
 
 For a longer random sequence in the loader tests, set `BART_LOADER_RUNS`:
@@ -420,7 +423,7 @@ CI fails when the block is out of date (`python3 tools/readme_script.py --check`
 tools/render_widgets.sh
 ```
 
-To review a layout change, render every family, Home Screen and Lock Screen, in each service state and both appearances (a weekday commute, last trains with transfers, a disruption with a train 75 minutes away and only timetable times the other way, timetable times with the last train at night, and every source down) into a directory of your choice:
+To review a layout change, render every family, Home Screen and Lock Screen, in each service state, direction and appearance (a weekday commute, last trains with transfers, a disruption with a train 75 minutes away and only timetable times the other way, timetable times with the last train at night, and every source down) into a directory of your choice:
 
 ```sh
 tools/render_widgets.sh --gallery /tmp/bart-gallery

@@ -69,7 +69,7 @@ bart-corpus replay .agent-context/replay/DAY.sqlite --report .agent-context/repl
 
 - `bart-commuter-loader.js` is what users paste into Scriptable. It installs `bart-commuter.js`, the engine, from GitHub releases and keeps it current.
 - The engine is a dependency-free module: evaluating it runs nothing. It exports `run()` and `api`, and only the loader calls `Script.complete()`.
-- One run parses one or two station codes into boards, loads them in parallel, then renders for the widget family or speaks under Siri. All requests of a run race one deadline (`RUN_DEADLINE_MS`) because iOS kills a widget run after about 30 seconds.
+- One run parses one or two station codes into a board, loads it, then renders for the widget family or speaks under Siri. A commute uses its outbound or return board by the time of day; the constant `SHOW_BOTH_TRIPS`, off in releases, loads and shows both. All requests of a run race one deadline (`RUN_DEADLINE_MS`) because iOS kills a widget run after about 30 seconds.
 - A board's live trains are ETD merged with GTFS-RT; the timetable is the last resort. A commute board also merges transfer trips from the trip planner, checked against live trains.
 - A train that might be the next one but cannot be confirmed fails the source for that board, so the widget shows no data rather than silently omit a train.
 - `tests/js/support/harness.js` stubs the Scriptable APIs and simulates time. `tools/render/layout.js` and `tools/replay/widget.js` run the engine through this same harness, so a harness change affects tests, renders, and replays.

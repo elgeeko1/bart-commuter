@@ -144,8 +144,24 @@ function lastTrainFixtures(n, changesTrains) {
 
 // trains each family lists per trip when every trip has a transfer
 const LISTED = { large: 4, accessoryRectangular: 2 };
+// transfer rows each family shows for one trip when every train of it has a transfer
+const ONE_TRIP_TRANSFERS = { small: 1, medium: 1, large: 4, accessoryRectangular: 0 };
 
-const SCENARIOS = [
+// one trip of each commute, as shipped; a direct trip has the same text sizes and fewer rows
+const ONE_TRIP = [
+  ...Object.entries(WIDGET_SIZES).flatMap(([family, size]) => [
+    { family, size, name: "", fixtures: plannedFixtures(ALL_TRANSFER), transferRows: ONE_TRIP_TRANSFERS[family] },
+    {
+      family,
+      size,
+      name: " on the last train",
+      fixtures: lastTrainFixtures(LISTED[family] ?? 3, ALL_TRANSFER),
+      flag: "every",
+    },
+  ]),
+].map((scenario) => ({ ...scenario, choices: PAIRS, bothTrips: false }));
+
+const BOTH_TRIPS = [
   ...Object.entries(WIDGET_SIZES).flatMap(([family, size]) => [
     { family, size, name: "", fixtures: plannedFixtures(ALL_TRANSFER) },
     {
@@ -172,24 +188,28 @@ const SCENARIOS = [
       flag,
     },
   ]),
-];
+].map((scenario) => ({ ...scenario, choices: CHOICES, bothTrips: true }));
 
 beforeAll(() => setShownOffset(WIDEST_OFFSET));
 afterAll(() => setShownOffset(DEFAULT_OFFSET));
 
-for (const { family, size, name: scenario, fixtures, flag, transferRows } of SCENARIOS) {
+for (const { family, size, name: scenario, fixtures, flag, transferRows, choices, bothTrips } of [
+  ...ONE_TRIP,
+  ...BOTH_TRIPS,
+]) {
   test(
-    `every station choice fits the ${family} widget${scenario}`,
+    `every station choice fits the ${family} widget${bothTrips ? " showing both trips" : ""}${scenario}`,
     async () => {
       const overflows = [];
       let flagged = 0;
-      for (const codes of CHOICES) {
+      for (const codes of choices) {
         const r = await runScript({
           now: TEST_NOW,
           family,
           params: { widget: codes.join(" ") },
           etdFailure: "not-json",
           fixtures,
+          bothTrips,
         });
         assertClean(r);
         // the script shows an error as a widget of one 12pt line
@@ -223,7 +243,7 @@ for (const { family, size, name: scenario, fixtures, flag, transferRows } of SCE
           .slice(0, EXAMPLES)
           .map((o) => `${o.codes} +${o[key].toFixed(1)}`);
       throw new Error(
-        `${overflows.length} of ${CHOICES.length} choices overflow; widest: ${worst("width").join(", ") || "none"}; ` +
+        `${overflows.length} of ${choices.length} choices overflow; widest: ${worst("width").join(", ") || "none"}; ` +
           `tallest: ${worst("height").join(", ") || "none"}`,
       );
     },

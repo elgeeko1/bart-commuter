@@ -98,8 +98,13 @@ export const REJECTED_KEY = { etdFailure: "invalid-key", scheduleFailure: "inval
 export const ETD_DOWN = { etdFailure: "not-json" };
 export const BROKEN_FEED = { ...FIXTURES, feed: FIXTURES.feed.slice(0, 5000) };
 
+// runs the script with both trips of a commute shown, so one run checks both directions
+export function runBothTrips(opts) {
+  return runScript({ bothTrips: true, ...opts });
+}
+
 export function run(opts) {
-  return runScript({ now: NOW, fixtures: FIXTURES, ...opts });
+  return runBothTrips({ now: NOW, fixtures: FIXTURES, ...opts });
 }
 
 // a request latency by source, in simulated ms: etd, schedule (the trip planner too) or feed
@@ -265,7 +270,7 @@ export function transferStep(min, live) {
     feed: live.feed ? feedOfTrips(live.feed, { now }) : FIXTURES.feed.slice(0, 20),
   };
   const opts = { now, fixtures, params: { widget: "rock frmt" }, etdFailure: live.etdDown ? "not-json" : null };
-  return { now, run: (more) => runScript({ ...opts, ...more }) };
+  return { now, run: (more) => runBothTrips({ ...opts, ...more }) };
 }
 
 export const rockSouth = (minutes) =>

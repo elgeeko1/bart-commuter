@@ -31,8 +31,9 @@ const BROKEN_FEED = [0x0a, 0x02, 0x12, 0x05, 1, 2, 3, 4, 5];
 // legacy API sources simulated as rejecting the key, leaving GTFS-RT
 const GTFS_RT_ONLY = { etdFailure: "invalid-key", scheduleFailure: "invalid-key" };
 
+// both trips of a commute, to check both directions at any hour
 function run(opts) {
-  return runScript({ now: Date.now(), fixtures: LIVE, ...opts });
+  return runScript({ bothTrips: true, now: Date.now(), fixtures: LIVE, ...opts });
 }
 
 // first-departure minutes per sentence of the spoken summary; null when a board has no trains or no data

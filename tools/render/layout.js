@@ -5,8 +5,8 @@
 // Rockridge and Fremont, which share no line, lays out its widgets, and prints them as JSON images:
 // sections of widgets on Home Screen or Lock Screen wallpaper, each widget a list of positioned
 // rectangles, symbols and text. The argument "readme" selects every family on a weekday morning commute,
-// and "gallery" every family in each service state, each in both appearances. Run with Bun from the
-// repository root.
+// and "gallery" every family in each service state and direction, each in both appearances. Run with Bun
+// from the repository root.
 
 import {
   METRICS_PATH,
@@ -106,7 +106,7 @@ const STATES = [
   },
   {
     name: "transfer",
-    title: "Rockridge to Fremont, changing trains at MacArthur",
+    title: "Weekday morning, changing trains",
     stations: "rock frmt",
     now: clockTime(8, 4),
     fixtures: {
@@ -130,7 +130,7 @@ const STATES = [
   },
   {
     name: "disruption",
-    title: "Disruption: the next train in 75 minutes, only timetable times the other way",
+    title: "Disruption: few or no live trains",
     now: clockTime(8, 30),
     fixtures: {
       ...NO_SOURCE,
@@ -179,7 +179,7 @@ const STATES = [
   },
   {
     name: "transfer-last",
-    title: "Last trains with transfers: on a later train, and on the next departure",
+    title: "Last trains with transfers",
     stations: "rock frmt",
     now: clockTime(23, 50),
     etdFailure: "not-json",
@@ -202,7 +202,7 @@ const STATES = [
   },
   {
     name: "mixed-last",
-    title: "Last trains mixing transfers and direct trips, one each way",
+    title: "Last trains mixing transfers and direct trips",
     stations: "dbrk embr",
     now: clockTime(23, 50),
     etdFailure: "not-json",
@@ -431,12 +431,16 @@ export async function readmeImages() {
 export async function galleryImages() {
   const images = [];
   for (const state of STATES) {
-    for (appearance of APPEARANCES) {
-      images.push({
-        name: `gallery-${state.name}-${appearance}`,
-        title: `${state.title} (${appearance})`,
-        sections: await allFamilies(state),
-      });
+    const [from, to] = (state.stations ?? STATIONS).split(" ");
+    // a widget shows one trip at a time, so the stations in either order show both
+    for (const stations of [`${from} ${to}`, `${to} ${from}`]) {
+      for (appearance of APPEARANCES) {
+        images.push({
+          name: `gallery-${state.name}-${stations.replace(" ", "-")}-${appearance}`,
+          title: `${state.title} (${stations}, ${appearance})`,
+          sections: await allFamilies({ ...state, stations }),
+        });
+      }
     }
   }
   return images;

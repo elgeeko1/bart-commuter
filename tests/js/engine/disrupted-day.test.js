@@ -4,8 +4,8 @@
 // A disrupted morning, step by step, from normal service through a Transbay Tube hold to recovery.
 
 import { expect, test } from "bun:test";
-import { directPlan, etdResponse, feedOfTrips, runScript, symbols, texts } from "../support/harness.js";
-import { cancelled, failedSources, replayStep, westbound } from "../support/engine.js";
+import { directPlan, etdResponse, feedOfTrips, symbols, texts } from "../support/harness.js";
+import { cancelled, failedSources, replayStep, runBothTrips, westbound } from "../support/engine.js";
 
 // 7:50 AM standard time on a Tuesday
 const DISRUPTED_DAY_START = Date.UTC(2026, 10, 3, 15, 50);
@@ -47,7 +47,7 @@ function disruptedStep(min, sources) {
     etdFailure: sources.etdDown ? "not-json" : null,
     scheduleFailure: sources.scheduleDown ? "not-json" : null,
   };
-  return { now, run: (more) => runScript({ ...opts, ...more }) };
+  return { now, run: (more) => runBothTrips({ ...opts, ...more }) };
 }
 
 test("disrupted day 7:50 AM: normal service", async () => {

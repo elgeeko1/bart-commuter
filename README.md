@@ -3,8 +3,8 @@
 ![CI](https://github.com/elgeeko1/bart-commuter/actions/workflows/ci.yml/badge.svg) ![CodeQL](https://github.com/elgeeko1/bart-commuter/actions/workflows/github-code-scanning/codeql/badge.svg) ![License](https://img.shields.io/github/license/elgeeko1/bart-commuter) [![codecov](https://codecov.io/github/elgeeko1/bart-commuter/graph/badge.svg?token=7LIG8P7CPJ)](https://codecov.io/github/elgeeko1/bart-commuter)
 
 <p>
-  <img src="doc/widgets-dark.png" alt="Every widget size on the Home Screen and Lock Screen in dark appearance, showing the next trains from West Oakland to Embarcadero and back" width="49%">
-  <img src="doc/widgets-light.png" alt="Every widget size on the Home Screen and Lock Screen in light appearance, showing the next trains from West Oakland to Embarcadero and back" width="49%">
+  <img src="doc/widgets-dark.png" alt="Every widget size on the Home Screen and Lock Screen in dark appearance, showing the next trains from West Oakland to Embarcadero" width="49%">
+  <img src="doc/widgets-light.png" alt="Every widget size on the Home Screen and Lock Screen in light appearance, showing the next trains from West Oakland to Embarcadero" width="49%">
 </p>
 
 Your next BART trains on your iPhone home screen and lock screen, or from Siri. Enter your commute, such as West Oakland to Embarcadero, and see the fastest trips there and back with live departure times.
@@ -15,7 +15,7 @@ This is an independent project, not affiliated with or endorsed by the San Franc
 
 ## Features
 
-- **Your commute, both ways.** See the next trains there and back in one widget, or every train leaving a single station.
+- **Your commute, both ways.** One widget shows the next trains there until 1 PM and the next trains back after that. Or see every train leaving a single station.
 - **Live departures.** Times come from BART's real-time data.
 - **The fastest trips.** See direct trains and trips with one transfer, whichever gets you there soonest, with only the connections you can make.
 - **Last train of the night.** Know when the next train is the last one.
@@ -44,7 +44,7 @@ The widget starts with West Oakland to Embarcadero. To use your own stations, se
 
 Touch and hold the widget, tap **Edit Widget**, and type one or two [station codes](#station-codes) into **Parameter**. Each widget has its own Parameter, so different widgets can show different stations.
 
-- **Two stations** are your commute. Type your starting station first. The widget shows the outbound trip, from there to the second station, then the return trip.
+- **Two stations** are your commute. Type your starting station first. The widget shows one trip at a time: the outbound trip, from there to the second station, from 2 AM to 1 PM, and the return trip from 1 PM to 2 AM.
 - **One station** shows every train leaving that station, in either direction.
 
 | What you want | Parameter |
@@ -91,7 +91,7 @@ Touch and hold the widget, tap **Edit Widget**, and type one or two [station cod
 1. Optionally, type one or two station codes into the action's input, the same way as the widget Parameter.
 1. Name the shortcut something easy to say, such as "Next BART".
 
-Then say "Hey Siri, next BART" and Siri answers with something like "West Oakland to Embarcadero in 6 minutes, next 15 and 24. Embarcadero to West Oakland in 1 minute, next 12 and 21." When the next trip needs a transfer, Siri names it: "Rockridge to Fremont in 6 minutes, transfer at MacArthur, next 26 and 46."
+Then say "Hey Siri, next BART" and Siri answers with something like "West Oakland to Embarcadero in 6 minutes, next 15 and 24." For a commute, Siri gives the same trip as the widget: outbound until 1 PM, then return. When the next trip needs a transfer, Siri names it: "Rockridge to Fremont in 6 minutes, transfer at MacArthur, next 26 and 46."
 
 ## Good to know
 

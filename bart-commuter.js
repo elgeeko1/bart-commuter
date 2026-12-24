@@ -14,8 +14,8 @@
  *   two station codes. Case is ignored, and any spaces or punctuation separate codes, so
  *   "woak embr", "WOAK, EMBR" and "woak-embr" are equivalent. DEFAULT_STATIONS applies when empty.
  *
- *   Two stations are a commute: the first board shows trips from the first station to the second,
- *   the second board the return trip. One station shows every train leaving it.
+ *   Two stations are a commute: outbound trips from the first station to the second until 1 PM, then
+ *   return trips until 2 AM. One station shows every train leaving it.
  *   Every line that serves the trip is included, and a trip with one transfer when it arrives sooner
  *   than any direct train leaving at the same time or later.
  *
@@ -59,6 +59,12 @@ const SCHEDULE_URL = "https://api.bart.gov/api/sched.aspx";
 const GTFS_RT_URL = "https://api.bart.gov/gtfsrt/tripupdate.aspx";
 // schedule times are local to BART regardless of the device time zone
 const BART_TIME_ZONE = "America/Los_Angeles";
+// whether a commute shows its outbound and return trips together, rather than the one for the time of day
+const SHOW_BOTH_TRIPS = false;
+// BART wall clock minutes past midnight from which a commute shows its return trip, 1 PM, and from which it
+// shows its outbound trip again, 2 AM
+const RETURN_TRIP_START_MIN = 13 * 60;
+const RETURN_TRIP_END_MIN = 2 * 60;
 const TRAINS_PER_BOARD = 3;
 const TRAINS_PER_LIST = 7;
 // widget families that list later trains one per row
@@ -1003,6 +1009,18 @@ function bartInstant(day, minutes) {
     return wallClock.day === day && wallClock.minutes === minutes;
   });
   return matching.length > 0 ? Math.min(...matching) : candidates[0];
+}
+
+/**
+ * Picks the outbound or return trip of a commute by the time of day.
+ * @template T
+ * @param {T[]} trips  the outbound then the return trip, or the only board of one station
+ * @returns {T}
+ */
+function tripForTimeOfDay(trips) {
+  const { minutes } = bartClock(new Date());
+  const returning = minutes >= RETURN_TRIP_START_MIN || minutes < RETURN_TRIP_END_MIN;
+  return returning ? trips[trips.length - 1] : trips[0];
 }
 
 // calendar date of the service day in progress, as epoch ms of its UTC midnight
@@ -2037,7 +2055,7 @@ function addEmptyBoard(row, loaded, size) {
 const SMALL_TRIP_GAP = 4;
 const SMALL_LATER_GAP = 2;
 // a heading uses the first of its kinds that shows every full name unshrunk, then the compact kind
-const SMALL_ONE_STATION = { departure: 30, later: 11, headings: ["spacious", "comfortable"] };
+const SMALL_ONE_BOARD = { departure: 30, later: 11, headings: ["spacious", "comfortable"] };
 // sizes of a two-trip widget by the number of trips with a transfer row; every trip has the same sizes
 const SMALL_TWO_TRIPS = [
   { departure: 26, later: 11, headings: ["spacious", "comfortable"] },
@@ -2046,7 +2064,7 @@ const SMALL_TWO_TRIPS = [
 ];
 
 function smallSizes(loadedBoards) {
-  if (loadedBoards.length === 1) return SMALL_ONE_STATION;
+  if (loadedBoards.length === 1) return SMALL_ONE_BOARD;
   return SMALL_TWO_TRIPS[loadedBoards.filter((loaded) => loaded.trips?.[0]?.transfer).length];
 }
 
@@ -2265,13 +2283,9 @@ function buildRectangular(root, loadedBoards) {
   }
 }
 
-// minutes into the day from which a circular widget shows the return trip of the commute, 1 PM
-const RETURN_TRIP_MIN = 13 * 60;
-
 function buildCircular(widget, loadedBoards) {
   widget.addAccessoryWidgetBackground = true;
-  const { board, trips, last } =
-    loadedBoards[bartClock(new Date()).minutes < RETURN_TRIP_MIN ? 0 : loadedBoards.length - 1];
+  const { board, trips, last } = tripForTimeOfDay(loadedBoards);
   if (!trips?.[0]) {
     addLabel(widget, NO_DEPARTURE, Font.boldRoundedSystemFont(16), LOCK_FG);
     return;
@@ -2371,7 +2385,8 @@ async function main() {
   const custom = parseStations(raw);
   const codes = custom.length > 0 ? custom : parseStations(DEFAULT_STATIONS);
   const shown = config.runsInWidget && LIST_FAMILIES.includes(config.widgetFamily) ? TRAINS_PER_LIST : TRAINS_PER_BOARD;
-  const loadedBoards = await loadBoards(boardsFor(codes, shown));
+  const boards = boardsFor(codes, shown);
+  const loadedBoards = await loadBoards(SHOW_BOTH_TRIPS ? boards : [tripForTimeOfDay(boards)]);
 
   if (config.runsInWidget) {
     Script.setWidget(buildWidget(config.widgetFamily, loadedBoards));

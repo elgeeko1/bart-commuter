@@ -275,8 +275,16 @@ export function etdResponse(abbr, name, lists) {
   return JSON.stringify({ root: { station: [station] } });
 }
 
+// formatting a time is slow, and large fixtures repeat few times
+const plannerTimes = new Map();
+
 // a trip planner time and date, "hh:mm AM" and "MM/DD/YYYY" in the BART time zone
 export function plannerTime(ms) {
+  if (!plannerTimes.has(ms)) plannerTimes.set(ms, formatPlannerTime(ms));
+  return plannerTimes.get(ms);
+}
+
+function formatPlannerTime(ms) {
   const date = new Date(ms);
   const time = date.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", timeZone: TIME_ZONE });
   const day = date.toLocaleDateString("en-US", {
@@ -332,9 +340,10 @@ const scriptFunctions = new Map();
  * @param {string} path
  * @param {string[]} names  identifiers the script sees as parameters, fixed by the first call for a file
  * @param {string} [after]  code run at the end of the script in its scope, fixed by the first call for a file
+ * @param {(source: string) => string} [edit]  changes the source as it loads, fixed by the first call for a file
  * @returns {(...values: unknown[]) => Promise<void>}
  */
-export function scriptFunction(path, names, after = "") {
+export function scriptFunction(path, names, after = "", edit = (source) => source) {
   const file = resolve(path);
   if (!scriptFunctions.has(file)) {
     const filter = new RegExp(`^${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
@@ -343,7 +352,7 @@ export function scriptFunction(path, names, after = "") {
       setup(build) {
         build.onLoad({ filter }, () => ({
           loader: "js",
-          contents: `export default function (${names.join(", ")}) { return (async () => {${readText(file).trimEnd()} ${after} })(); }`,
+          contents: `export default function (${names.join(", ")}) { return (async () => {${edit(readText(file)).trimEnd()} ${after} })(); }`,
         }));
       },
     });
@@ -351,6 +360,10 @@ export function scriptFunction(path, names, after = "") {
   }
   return scriptFunctions.get(file);
 }
+
+// makes the constant that shows both trips of a commute read the BOTH_TRIPS parameter of the script
+const withBothTripsParameter = (source) =>
+  source.replace(/^const SHOW_BOTH_TRIPS = false;$/m, "const SHOW_BOTH_TRIPS = BOTH_TRIPS;");
 
 // resolves once pending microtasks have all run
 const idle = () => new Promise((resolve) => setImmediate(resolve));
@@ -367,6 +380,7 @@ const idle = () => new Promise((resolve) => setImmediate(resolve));
  * @param {null|"invalid-key"|"not-json"} opts.scheduleFailure  simulated schedule and trip planner failure
  * @param {{ etd: Object<string, string>, schedule: Object<string, string>, depart: Object<string, string>,
  *   feed: number[] }} opts.fixtures
+ * @param {boolean} [opts.bothTrips]  shows both trips of a commute at once, which the shipped script does not
  * @param {string} [opts.epilogue]  code run after run() in the scope of the script, which sees its declarations
  * @param {(url: string) => number} [opts.latency]  simulated ms from sending a request to its answer;
  *   Infinity never answers. Time is simulated: Date and timers follow a clock that advances from now
@@ -381,6 +395,7 @@ export function runScript({
   etdFailure = null,
   scheduleFailure = null,
   fixtures,
+  bothTrips = false,
   epilogue = "",
   latency = () => 0,
 }) {
@@ -550,6 +565,7 @@ export function runScript({
       queryParameters: params.query === undefined ? {} : { stations: params.query },
     },
     module: { exports: {} },
+    BOTH_TRIPS: bothTrips,
   };
 
   // the exported run() of the script renders the boards
@@ -557,6 +573,7 @@ export function runScript({
     script,
     [...Object.keys(scope), "EPILOGUE"],
     "await module.exports.run(); await eval(EPILOGUE);",
+    withBothTripsParameter,
   );
   let done = false;
   body(...Object.values(scope), `(async () => {\n${epilogue}\n})();`).then(

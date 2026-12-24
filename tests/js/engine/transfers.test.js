@@ -4,7 +4,7 @@
 // Trips with a transfer: legs matched to live trains, connection rules, and the fastest trips.
 
 import { expect, test } from "bun:test";
-import { directPlan, etdResponse, feedOfTrips, planResponse, runScript, texts } from "../support/harness.js";
+import { directPlan, etdResponse, feedOfTrips, planResponse, texts } from "../support/harness.js";
 import { assertClean } from "../support/assertions.js";
 import {
   FIXTURES,
@@ -18,6 +18,7 @@ import {
   dots,
   failedSources,
   replayStep,
+  runBothTrips,
   transferStep,
   via19th,
   viaMacArthur,
@@ -194,13 +195,13 @@ test("a transfer shows only when it arrives sooner than every later direct train
     },
     feed: TRUNCATED_FEED,
   };
-  const r = await runScript({ now, fixtures, mode: "shortcuts", params: { shortcut: "dbrk embr" } });
+  const r = await runBothTrips({ now, fixtures, mode: "shortcuts", params: { shortcut: "dbrk embr" } });
   assertClean(r);
   // the list ends with the trip plan, after which a faster trip with a transfer may be missing
   expect(r.output, "output").toEqual(
     "Downtown Berkeley to Embarcadero in 2 minutes, transfer at MacArthur, next 10 and 30. Embarcadero to Downtown Berkeley in 3 minutes, next 23.",
   );
-  const large = await runScript({ now, fixtures, family: "large", params: { widget: "dbrk embr" } });
+  const large = await runBothTrips({ now, fixtures, family: "large", params: { widget: "dbrk embr" } });
   assertClean(large);
   expect(texts(large.widget).slice(2, 7), "large").toEqual([
     "8:02 AM",
@@ -229,7 +230,7 @@ test("before service, a trip plan of transfers alone serves a board with a direc
     depart: { "DBRK-EMBR": planResponse([viaMcar(50), viaMcar(70)]), "EMBR-DBRK": planResponse([]) },
     feed: feedOfTrips([], { now }),
   };
-  const r = await runScript({ now, fixtures, mode: "shortcuts", params: { shortcut: "dbrk embr" } });
+  const r = await runBothTrips({ now, fixtures, mode: "shortcuts", params: { shortcut: "dbrk embr" } });
   assertClean(r);
   expect(r.output.split(". ")[0], "output").toEqual(
     "Downtown Berkeley to Embarcadero scheduled in 50 minutes, transfer at MacArthur, next 70",
@@ -258,7 +259,7 @@ function walnutCreekStep(trips, { wcrk = [5, 25], etdDown = false, feed = null }
   return {
     now,
     run: (more) =>
-      runScript({
+      runBothTrips({
         now,
         fixtures: {
           etd: {
@@ -315,7 +316,7 @@ test("an untimed transfer counts the delay of a late first train in whole minute
     },
     feed: TRUNCATED_FEED,
   };
-  const r = await runScript({ now, fixtures, mode: "shortcuts", params: { shortcut: "wcrk dbrk" } });
+  const r = await runBothTrips({ now, fixtures, mode: "shortcuts", params: { shortcut: "wcrk dbrk" } });
   assertClean(r);
   // the last trip of the plan stays though its train leaves at 8:25:20, past the last planned departure
   expect(r.output.split(". ")[0], "output").toEqual(
@@ -342,7 +343,7 @@ function bayFairStep(dublin, bayFair = [24, 44, 64]) {
     },
     feed: TRUNCATED_FEED,
   };
-  return runScript({ now, fixtures, mode: "shortcuts", params: { shortcut: "dubl frmt" } });
+  return runBothTrips({ now, fixtures, mode: "shortcuts", params: { shortcut: "dubl frmt" } });
 }
 
 test("a Bay Fair connection the plan times to leave as the first train arrives needs it on time", async () => {
@@ -390,7 +391,7 @@ function dublinDirectStep(dublin, departures = [5, 25]) {
     },
     feed: TRUNCATED_FEED,
   };
-  return runScript({ now, fixtures, mode: "shortcuts", params: { shortcut: "dubl bayf" } });
+  return runBothTrips({ now, fixtures, mode: "shortcuts", params: { shortcut: "dubl bayf" } });
 }
 
 test("a live train starting its run at the origin of the board shows the earlier of its timetable and live times", async () => {
@@ -491,7 +492,7 @@ test("a transfer tied on arrival with a direct train is dropped", async () => {
     },
     feed: TRUNCATED_FEED,
   };
-  const r = await runScript({ now, fixtures, mode: "shortcuts", params: { shortcut: "dbrk embr" } });
+  const r = await runBothTrips({ now, fixtures, mode: "shortcuts", params: { shortcut: "dbrk embr" } });
   assertClean(r);
   expect(r.output.split(". ")[0], "output").toEqual("Downtown Berkeley to Embarcadero in 10 minutes, next 30");
 });
@@ -531,7 +532,7 @@ test("Oakland Airport legs from the trip planner change trains at Coliseum", asy
     },
     feed: null,
   };
-  const r = await runScript({ now, fixtures, mode: "shortcuts", params: { shortcut: "embr oakl" } });
+  const r = await runBothTrips({ now, fixtures, mode: "shortcuts", params: { shortcut: "embr oakl" } });
   expect(r.output, "output").toEqual(
     "Embarcadero to Oakland Airport scheduled in 10 minutes, transfer at Coliseum. Oakland Airport to Embarcadero scheduled in 5 minutes, transfer at Coliseum.",
   );
@@ -554,7 +555,7 @@ test("a commute whose trip plan holds only transfers shows its direct trains and
     [4, "DBRK", "MCAR", now + 4 * MIN, now + 10 * MIN],
     [1, "MCAR", "EMBR", now + 13 * MIN, now + 30 * MIN],
   ];
-  const r = await runScript({
+  const r = await runBothTrips({
     now,
     mode: "shortcuts",
     params: { shortcut: "dbrk embr" },
@@ -709,7 +710,7 @@ test("a direct train arrives when the feed has it arrive", async () => {
       { now },
     ),
   };
-  const r = await runScript({ now, fixtures, mode: "shortcuts", params: { shortcut: "dbrk embr" } });
+  const r = await runBothTrips({ now, fixtures, mode: "shortcuts", params: { shortcut: "dbrk embr" } });
   assertClean(r);
   expect(r.output.split(". ")[0]).toStartWith("Downtown Berkeley to Embarcadero in 12 minutes, transfer at MacArthur");
 });
