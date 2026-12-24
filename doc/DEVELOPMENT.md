@@ -292,7 +292,13 @@ Both cover archived days as well as the file being recorded. `prune` without `--
 
 ### Archive
 
-The recorder compresses each day as it closes it into `corpus/archive/DAY.sqlite.xz`, tracked in git, after checking that the compressed copy holds every poll and body. The file is a SQLite database with raw bodies, and xz compresses what consecutive polls share, which the per-body zlib of a recording cannot. A full Saturday recording of 50 MB compresses to 3.5 MB. A file over 50 MB, where GitHub starts warning, is refused and the recording kept.
+The recorder compresses each day as it closes it into `corpus/archive/DAY.sqlite.xz`, tracked with [Git LFS](https://git-lfs.com), after checking that the compressed copy holds every poll and body. The file is a SQLite database with raw bodies, and xz compresses what consecutive polls share, which the per-body zlib of a recording cannot. A full Saturday recording of 50 MB compresses to 3.5 MB. A file over 50 MB is refused and the recording kept.
+
+Clones and pulls skip the archived days, as set in `.lfsconfig`, so that they use no LFS bandwidth. Download them with:
+
+```sh
+git lfs pull --include="corpus/archive/**" --exclude=""
+```
 
 `pack` archives and removes any recording of a finished day the recorder has not, such as after a crash. `verify` checks that archived days read back whole.
 
